@@ -193,6 +193,10 @@ pub struct SessionCreate {
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// `false`: ask only before quit and close shortcuts (deny rules still
+    /// hold). The brain honours it only from the app that started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmations: Option<bool>,
     /// The owner proof of a client whose launcher started the brain: a
     /// fresh nonce and HMAC-SHA256(token, "freefall owner app\n" + nonce).
     #[serde(default, skip_serializing_if = "Option::is_none")]

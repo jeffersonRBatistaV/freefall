@@ -115,6 +115,8 @@ pub struct SessionSpec {
     pub drive_allowed: bool,
     /// Share the screen between tasks, for tools over MCP (agent::Setup).
     pub share_for_tools: bool,
+    /// false: the brain asks only before closing apps (ClientConfig).
+    pub confirmations: bool,
 }
 
 /// Open a session on its own thread (COM, capture and hooks live there) and
@@ -165,6 +167,7 @@ fn session_thread(spec: SessionSpec, rx: mpsc::Receiver<AgentCommand>, mut emit:
                 name: name.clone(),
             };
         }
+        cfg.confirmations = spec.confirmations;
         let setup = Setup {
             brain_url: spec.brain_url.clone(),
             cfg,

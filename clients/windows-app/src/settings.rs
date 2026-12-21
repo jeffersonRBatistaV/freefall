@@ -29,6 +29,9 @@ pub struct Settings {
     /// Keep sharing the screen between tasks, so Claude Code (freefall mcp)
     /// can look and start tasks.
     pub share_for_tools: bool,
+    /// Ask before risky steps (send, delete, pay, credentials). Off: only
+    /// before closing apps; the brain's deny rules still hold.
+    pub ask_before_risky: bool,
     /// Read replies aloud with a Windows voice.
     pub speak_replies: bool,
     /// Push-to-talk shortcut, Tauri's accelerator syntax.
@@ -52,6 +55,7 @@ impl Default for Settings {
             private_only: false,
             drive_allowed: false,
             share_for_tools: false,
+            ask_before_risky: true,
             speak_replies: false,
             shortcut: "Control+Space".into(),
             companion: true,

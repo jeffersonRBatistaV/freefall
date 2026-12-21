@@ -196,6 +196,7 @@ fn open_session(app: &AppHandle) {
         private: private.clone(),
         drive_allowed: s.drive_allowed,
         share_for_tools: s.share_for_tools,
+        confirmations: s.ask_before_risky,
     };
     let handle = app.clone();
     let tx = winapp::open_session(spec, Box::new(move |event| forward(&handle, event)));

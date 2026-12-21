@@ -36,6 +36,9 @@ pub struct ClientConfig {
     /// the owner proof and fails unless the brain proves the same token, so
     /// nothing is captured for a program that only holds the port.
     pub owner_token: Option<String>,
+    /// false: the brain asks only before quit and close shortcuts (the
+    /// owner app's choice; the brain ignores it from anyone else).
+    pub confirmations: bool,
 }
 
 impl ClientConfig {
@@ -48,6 +51,7 @@ impl ClientConfig {
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
+            confirmations: true,
         }
     }
 }
@@ -243,6 +247,7 @@ impl<T: Transport> Client<T> {
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             platform: self.cfg.platform.clone(),
+            confirmations: (!self.cfg.confirmations).then_some(false),
             owner_nonce: None,
             owner_proof: None,
         };
