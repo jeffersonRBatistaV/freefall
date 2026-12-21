@@ -360,6 +360,13 @@ def build_context(
         lines.extend(elements)
     lines.append(f"Held modifiers: {held}")
     lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))
+    if confirmed and not dry_run:
+        # Live: deepseek-flash saw "Display is 250" after ÷ 4 = had run and
+        # pressed ÷ 4 = again (62.5). Say plainly these already happened.
+        lines.append(
+            "Those commands already ran for this task. Check the screen: if it shows the task is done, write done "
+            "now. Never repeat a step that already took effect (a calculation, a sent message, typed text)."
+        )
     if feedback:
         lines.append("Feedback: " + " | ".join(feedback[-6:]))
     for h in hints or []:
