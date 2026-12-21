@@ -34,6 +34,7 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
 class AnthropicProvider:
     supports_images = True
     supports_audio_in = False
+    effort = ""  # the spec's @level (providers/effort.py); "" = the model's default
 
     def __init__(self, model: str, api_key: str | None, base_url: str):
         self.model = model
@@ -54,7 +55,12 @@ class AnthropicProvider:
             raise ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)")
         self.timing = StreamTiming()
         headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
-        payload = build_payload(self.model, messages, images, max_tokens)
+        from .effort import extra_tokens
+
+        payload = build_payload(self.model, messages, images, max_tokens + extra_tokens(self.effort))
+        if self.effort:
+            # No "off" on Claude: its lowest effort thinks least.
+            payload["output_config"] = {"effort": "low" if self.effort == "off" else self.effort}
         async for ev in sse_json(
             f"{self.base_url}/messages",
             headers=headers,

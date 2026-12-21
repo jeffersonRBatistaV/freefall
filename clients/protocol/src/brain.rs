@@ -284,6 +284,9 @@ pub struct AxResult {
 #[serde(deny_unknown_fields)]
 pub struct MemorySet {
     pub text: String,
+    /// Another chat: the brain also forgets this session's earlier tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]

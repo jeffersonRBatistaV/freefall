@@ -98,6 +98,9 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
 pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+/// A full-screen client that lists the frontmost app's elements with each
+/// frame (only what the frame shows): the brain then takes its tables.
+pub const FRONT_ELEMENTS: &str = "ax.elements.front";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]

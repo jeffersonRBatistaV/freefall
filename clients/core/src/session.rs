@@ -39,6 +39,11 @@ pub struct ClientConfig {
     /// false: the brain asks only before quit and close shortcuts (the
     /// owner app's choice; the brain ignores it from anyone else).
     pub confirmations: bool,
+    /// Full-screen Drive and dry-run: send the frontmost app's element table
+    /// with each frame (capability ax.elements.front), so the planner acts
+    /// on listed elements instead of guessing pixels. Only elements the
+    /// frame already shows are listed.
+    pub front_elements: bool,
 }
 
 impl ClientConfig {
@@ -52,6 +57,7 @@ impl ClientConfig {
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
             confirmations: true,
+            front_elements: false,
         }
     }
 }
@@ -136,8 +142,9 @@ pub struct Client<T: Transport> {
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
-    tables: VecDeque<(String, Vec<AxElement>)>,
-    last_table: Option<(Vec<AxElement>, [u32; 2])>,
+    /// Element tables sent, with the app instance each one lists.
+    tables: VecDeque<(String, Vec<AxElement>, TargetBinding)>,
+    last_table: Option<(Vec<AxElement>, [u32; 2], TargetBinding)>,
     table_serial: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
@@ -214,6 +221,22 @@ impl<T: Transport> Client<T> {
         self.cfg.scope.binding()
     }
 
+    fn front_elements_on(&self) -> bool {
+        self.cfg.front_elements
+            && matches!(self.cfg.scope, CaptureScope::FullScreen { .. })
+            && matches!(self.cfg.mode, Mode::Drive | Mode::DryRun)
+    }
+
+    /// The app whose element table goes with a full-screen frame: the
+    /// topmost sizeable window on this display that is not this client's
+    /// own (its panel and overlay) and not a bar such as the taskbar.
+    fn front_target(&self, windows: &[privacy::WindowInfo], display: [f64; 4]) -> Option<TargetBinding> {
+        if !self.front_elements_on() {
+            return None;
+        }
+        front_app(windows, display, std::process::id())
+    }
+
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
         let mut modes = vec![Mode::DryRun];
@@ -227,6 +250,8 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        } else if self.front_elements_on() {
+            capabilities.push(FRONT_ELEMENTS.to_string());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -304,6 +329,13 @@ impl<T: Transport> Client<T> {
     pub fn set_memory(&mut self, text: &str) -> Result<(), String> {
         let text: String = text.chars().take(MEMORY_CAP).collect();
         self.send(ev::MEMORY_SET, &json!({ "text": text }))
+    }
+
+    /// `memory.set` for another chat: the brain also forgets this
+    /// session's earlier tasks.
+    pub fn reset_memory(&mut self, text: &str) -> Result<(), String> {
+        let text: String = text.chars().take(MEMORY_CAP).collect();
+        self.send(ev::MEMORY_SET, &json!({ "text": text, "reset": true }))
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
@@ -425,7 +457,7 @@ impl<T: Transport> Client<T> {
         while self.frames.len() > KEEP_FRAMES {
             self.frames.pop_front();
         }
-        if let Some(target) = self.binding() {
+        if let Some(target) = self.binding().or_else(|| self.front_target(&windows, bounds)) {
             self.send_table(target, seq, plan.region, size)?;
         }
         Ok(true)
@@ -434,8 +466,8 @@ impl<T: Transport> Client<T> {
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
-        if self.last_table.as_ref() == Some(&(elements.clone(), size))
-            && let Some((table, _)) = self.tables.back()
+        if self.last_table.as_ref() == Some(&(elements.clone(), size, target))
+            && let Some((table, _, _)) = self.tables.back()
         {
             let table = table.clone();
             return self.send(
@@ -452,11 +484,11 @@ impl<T: Transport> Client<T> {
         }
         self.table_serial += 1;
         let table = format!("t{}", self.table_serial);
-        self.tables.push_back((table.clone(), elements.clone()));
+        self.tables.push_back((table.clone(), elements.clone(), target));
         while self.tables.len() > KEEP_TABLES {
             self.tables.pop_front();
         }
-        self.last_table = Some((elements.clone(), size));
+        self.last_table = Some((elements.clone(), size, target));
         self.send(
             ev::AX_ELEMENTS,
             &AxElements {
@@ -732,8 +764,14 @@ impl<T: Transport> Client<T> {
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
-        let target = self.binding().ok_or("no_target_app")?;
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
+        // The bound target, or (full screen) the app the table listed.
+        let listed = self.tables.iter().find(|(t, _, _)| *t == r.table).map(|(_, _, b)| *b);
+        let target = match self.binding() {
+            Some(b) => b,
+            None if self.front_elements_on() => listed.ok_or("stale_target")?,
+            None => return Err("no_target_app".into()),
+        };
         let n = match line {
             Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
             _ => unreachable!(),
@@ -741,7 +779,7 @@ impl<T: Transport> Client<T> {
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
+        let (_, table, _) = self.tables.iter().find(|(t, _, _)| *t == r.table).ok_or("stale_target")?;
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
@@ -886,6 +924,27 @@ impl<T: Transport> Drop for Client<T> {
     }
 }
 
+/// The frontmost app for a full-screen element table: the topmost visible
+/// window on `display` at least 200x150 points (bars and tooltips are
+/// smaller) that `own_pid` does not own.
+pub fn front_app(windows: &[privacy::WindowInfo], display: [f64; 4], own_pid: u32) -> Option<TargetBinding> {
+    let [dx, dy, dw, dh] = display;
+    windows
+        .iter()
+        .find(|w| {
+            let [x, y, ww, wh] = w.rect;
+            w.on_screen
+                && w.owner.pid != own_pid
+                && ww >= 200.0
+                && wh >= 150.0
+                && x < dx + dw
+                && x + ww > dx
+                && y < dy + dh
+                && y + wh > dy
+        })
+        .map(|w| w.owner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -906,5 +965,33 @@ mod tests {
         assert_eq!(refusal_hint(&[]), None, "nothing to post");
         let mixed = [planned("click 1 1"), planned("press a")].concat();
         assert_eq!(refusal_hint(&mixed), None, "both families: no guess");
+    }
+}
+
+#[cfg(test)]
+mod front_app_tests {
+    use super::*;
+    use crate::privacy::WindowInfo;
+
+    fn win(pid: u32, rect: [f64; 4]) -> WindowInfo {
+        WindowInfo {
+            owner: TargetBinding { pid, start_time: 1 },
+            rect,
+            on_screen: true,
+        }
+    }
+
+    #[test]
+    fn the_front_app_skips_our_own_windows_and_bars() {
+        let display = [0.0, 0.0, 1920.0, 1080.0];
+        let windows = [
+            win(99, [0.0, 0.0, 1920.0, 1080.0]),  // our overlay
+            win(5, [0.0, 1032.0, 1920.0, 48.0]),  // the taskbar
+            win(7, [2000.0, 0.0, 800.0, 600.0]),  // on another display
+            win(8, [100.0, 100.0, 900.0, 700.0]), // the app in front
+            win(9, [0.0, 0.0, 1920.0, 1080.0]),
+        ];
+        assert_eq!(front_app(&windows, display, 99).map(|b| b.pid), Some(8));
+        assert_eq!(front_app(&windows[..3], display, 99), None);
     }
 }

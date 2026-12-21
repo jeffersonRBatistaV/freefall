@@ -37,6 +37,14 @@
       </button>
     </div>
 
+    <div class="chats">
+      <select id="chat-pick" data-i18n-aria="chats" aria-label="Chats"></select>
+      <button class="btn small" id="new-chat" type="button" data-i18n="newChat">New chat</button>
+      <button class="icon-btn" id="delete-chat" type="button" data-i18n-title="deleteChat" title="Delete chat">
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9 3h6l1 2h4v2H4V5h4l1-2Zm-3 6h12l-1 12H7L6 9Zm4 2v8h2v-8h-2Zm4 0v8h2v-8h-2Z"/></svg>
+      </button>
+    </div>
+
     <div class="feed" id="feed" aria-live="polite">
       <div class="empty" id="empty">
         <strong data-i18n="emptyTitle">What should Freefall do?</strong>

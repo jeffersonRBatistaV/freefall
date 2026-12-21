@@ -235,7 +235,14 @@ def test_risk_question_marks_element_text_as_untrusted():
 # ----------------------------------------------------------------- server
 @asynccontextmanager
 async def client(
-    mode="background", target="FixtureApp", decider="local", script=None, monkeypatch=None, modes=None, platform=None
+    mode="background",
+    target="FixtureApp",
+    decider="local",
+    script=None,
+    monkeypatch=None,
+    modes=None,
+    platform=None,
+    capabilities=None,
 ):
     """`platform`: the client's OS in session.create; None leaves it out (the brain's own OS)."""
     hub = Hub(Config(provider="fake", decider=decider, stt="fake:search"))
@@ -246,6 +253,8 @@ async def client(
                 create["target_app"] = target
             if platform:
                 create["platform"] = platform
+            if capabilities:
+                create["capabilities"] = capabilities
             await send(ws, "session.create", **create)
             await until(ws, "session.created")
             await ws.send(frame())
@@ -386,6 +395,24 @@ def test_tables_only_from_a_target_app_client():
             assert s.elements.latest is None and err
             with pytest.raises(ValueError):
                 await s.call("act", lines=["press #1"])  # no table: rejected, nothing sent
+
+    asyncio.run(run())
+
+
+def test_a_full_screen_client_may_list_the_front_app():
+    """ax.elements.front: a full-screen client sends the frontmost app's
+    elements, so Drive acts by #N instead of guessing pixels."""
+
+    async def run():
+        async with client(mode="dry-run", target=None, capabilities=["ax.query", "ax.elements.front"]) as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH))
+            await asyncio.sleep(0.05)
+            assert s.elements.latest.table == "t1"
+            work = asyncio.create_task(s.call("act", lines=["press #2"]))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "press #2" and c["element"]["table"] == "t1"
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            assert "ok" in (await work)[0]
 
     asyncio.run(run())
 

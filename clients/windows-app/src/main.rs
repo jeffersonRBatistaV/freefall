@@ -54,6 +54,8 @@ struct Shared {
     opening: Mutex<()>,
     /// Earlier requests (memory.rs), newest last.
     memory: Mutex<Vec<memory::Entry>>,
+    /// The chat the panel shows (the panel picks it at start).
+    chat: Mutex<String>,
     /// The request running now.
     current: Mutex<Option<memory::Current>>,
     /// The panel minimized itself for a Drive task (step_aside).
@@ -214,7 +216,8 @@ fn memory_text(shared: &Shared, s: &Settings) -> String {
     if !s.remember {
         return String::new();
     }
-    memory::compose(&shared.memory.lock().unwrap(), &s.language, memory::now())
+    let chat = shared.chat.lock().unwrap().clone();
+    memory::compose(&shared.memory.lock().unwrap(), &chat, &s.language, memory::now())
 }
 
 /// Follow the running request, and keep it once it ends.
@@ -266,7 +269,8 @@ fn track(app: &AppHandle, event: &Event) {
         if !s.remember {
             return;
         }
-        memory::remember(&mut shared.memory.lock().unwrap(), &request, &outcome, memory::now());
+        let chat = shared.chat.lock().unwrap().clone();
+        memory::remember(&mut shared.memory.lock().unwrap(), &chat, &request, &outcome, memory::now());
         let text = memory_text(&shared, &s);
         let _ = send(&shared, Command::Memory(text));
     }
@@ -578,6 +582,31 @@ async fn list_models(vendor: String, key: Option<String>) -> Result<serde_json::
     .map_err(|e| e.to_string())?
 }
 
+/// The chat the panel shows now. Its own requests lead the memory, and the
+/// brain drops the session's earlier tasks, which belong to the chat before.
+#[tauri::command]
+fn set_chat(state: State, id: String) -> Result<(), String> {
+    let id: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(64).collect();
+    if *state.chat.lock().unwrap() == id {
+        return Ok(());
+    }
+    *state.chat.lock().unwrap() = id;
+    let s = state.settings.lock().unwrap().clone();
+    let text = memory_text(&state, &s);
+    let _ = send(&state, Command::MemoryReset(text));
+    Ok(())
+}
+
+/// A deleted chat: its requests leave the memory.
+#[tauri::command]
+fn forget_chat(state: State, id: String) -> Result<(), String> {
+    memory::forget_chat(&mut state.memory.lock().unwrap(), &id);
+    let s = state.settings.lock().unwrap().clone();
+    let text = memory_text(&state, &s);
+    let _ = send(&state, Command::Memory(text));
+    Ok(())
+}
+
 /// Settings > Forget: drop every earlier request, here and in the brain.
 #[tauri::command]
 fn forget_memory(state: State) -> Result<(), String> {
@@ -766,11 +795,16 @@ fn main() {
     let shared = Shared {
         settings: Mutex::new(s),
         memory: Mutex::new(memory::load()),
+        chat: Mutex::new(String::new()),
         ..Default::default()
     };
-    tauri::Builder::default()
-        // First: a second launch exits here and shows this window instead.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+    let mut builder = tauri::Builder::default();
+    // First: a second launch exits here and shows this window instead. A
+    // debug test copy (FREEFALL_TEST_INBOX) runs beside an installed app.
+    if !(cfg!(debug_assertions) && std::env::var_os("FREEFALL_TEST_INBOX").is_some()) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)));
+    }
+    builder
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -795,6 +829,8 @@ fn main() {
             restart_brain,
             forget_memory,
             list_models,
+            set_chat,
+            forget_chat,
             quit
         ])
         .setup(move |app| {

@@ -452,3 +452,10 @@ details summary { cursor: pointer; color: var(--ink-2); font-size: 13px; margin-
 .picker-status { color: var(--ink-2); font-size: 12px; }
 .picker-status.bad { color: var(--cutaway); }
 .btn.small { padding: 4px 10px; font-size: 12px; }
+
+/* Chats: which conversation the feed shows. */
+.chats { display: flex; gap: 6px; align-items: center; margin: 8px 16px 6px; font-size: 13px; }
+.chats select {
+  flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 8px; background: var(--sheet);
+}
+.chats select:focus { border-color: var(--coral); outline: none; }

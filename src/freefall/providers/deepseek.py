@@ -28,6 +28,12 @@ class DeepSeekProvider(OpenAICompatibleProvider):
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         p = super().payload(messages, images, max_tokens)
+        p.pop("reasoning_effort", None)
+        if self.effort in ("low", "medium", "high"):
+            # Chosen by the user (@level): think first, at that effort.
+            p["thinking"] = {"type": "enabled"}
+            p["reasoning_effort"] = self.effort
+            return p
         # Thinking is on by default at high effort. It would delay the first
         # command and can use up max_tokens before any command is written.
         p["thinking"] = {"type": "disabled"}

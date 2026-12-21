@@ -9,6 +9,7 @@ import httpx
 
 from ._http import _safe_error_text
 from .base import Frame, Message, ProviderError, StreamTiming, parse_retry_after
+from .effort import extra_tokens
 
 
 def image_part(frame: Frame):
@@ -37,6 +38,8 @@ class OpenAIResponses:
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
 
+    effort = ""  # the spec's @level (providers/effort.py)
+
     async def stream(self, messages: list[Message], *, images=(), tools=(), max_tokens=800):
         self.timing = StreamTiming()
         body = {
@@ -44,8 +47,10 @@ class OpenAIResponses:
             "input": inputs(messages, images),
             "stream": True,
             "store": False,
-            "max_output_tokens": max_tokens,
+            "max_output_tokens": max_tokens + extra_tokens(self.effort),
         }
+        if self.effort:
+            body["reasoning"] = {"effort": "low" if self.effort == "off" else self.effort}
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
         key = self.api_key or os.environ.get("OPENAI_API_KEY")

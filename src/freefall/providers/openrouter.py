@@ -43,11 +43,18 @@ class OpenRouterProvider(OpenAICompatibleProvider):
         return h
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
-        if self.reasoning_required:
+        if self.effort in ("low", "medium", "high"):
+            # Chosen by the user (@level); super() added the room for it.
+            p = super().payload(messages, images, max_tokens)
+            p.pop("reasoning_effort", None)
+            p["reasoning"] = {"effort": self.effort, "exclude": True}
+        elif self.reasoning_required:
             p = super().payload(messages, images, max_tokens + REASONING_HEADROOM)
+            p.pop("reasoning_effort", None)
             p["reasoning"] = dict(MANDATORY_REASONING)
         else:
             p = super().payload(messages, images, max_tokens)
+            p.pop("reasoning_effort", None)
             # Keep latency low: no reasoning tokens unless the model requires them.
             p["reasoning"] = {"enabled": False}
         p["usage"] = {"include": True}

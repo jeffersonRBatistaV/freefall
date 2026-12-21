@@ -66,5 +66,10 @@ def get_provider(spec: str, config: Config | None = None) -> Provider:
         module = importlib.import_module(f"{__name__}.{mod_name}")
     except ModuleNotFoundError as exc:
         raise ConfigError(f"provider {vendor!r} is not available in this build ({exc.name})") from exc
+    from . import effort
+
+    model, level = effort.split_effort(model)
     extra = {"vendor": vendor} if mod_name == "openai_compatible" else {}
-    return instantiate(module, "Provider", model, config, **extra)
+    provider = instantiate(module, "Provider", model, config, **extra)
+    effort.apply(provider, level)
+    return provider

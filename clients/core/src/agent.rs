@@ -43,6 +43,9 @@ pub enum Command {
     /// `memory.set`. Empty: memory off, and the brain forgets this session's
     /// earlier tasks too.
     Memory(String),
+    /// Another chat: its memory, and the brain drops the earlier tasks of
+    /// this session (they belong to the chat before).
+    MemoryReset(String),
     /// Close the session.
     Quit,
 }
@@ -266,7 +269,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Audio(_) | Command::AudioEnd(_) => "push to talk",
         Command::Stop => "stop",
         Command::Confirm { .. } => "a confirmation",
-        Command::Memory(_) => "memory",
+        Command::Memory(_) | Command::MemoryReset(_) => "memory",
         Command::Quit => "quit",
     }
 }
@@ -339,6 +342,7 @@ impl<T: Transport> Session<T> {
     fn command(&mut self, cmd: Command, emit: &mut impl FnMut(Event)) -> Result<(), String> {
         match cmd {
             Command::Memory(text) => self.c.set_memory(&text)?,
+            Command::MemoryReset(text) => self.c.reset_memory(&text)?,
             Command::Text(text) => {
                 let text = text.trim();
                 if text.is_empty() {

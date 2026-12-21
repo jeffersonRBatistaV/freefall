@@ -22,6 +22,9 @@ pub struct Entry {
     /// How it ended: done, stopped, failed, plus what Freefall last said or
     /// the error that stopped it.
     pub outcome: String,
+    /// The chat it was asked in ("" before chats existed).
+    #[serde(default)]
+    pub chat: String,
 }
 
 fn path() -> Option<PathBuf> {
@@ -61,7 +64,7 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 /// Add a finished request and keep the newest [`KEPT`].
-pub fn remember(entries: &mut Vec<Entry>, request: &str, outcome: &str, at: u64) {
+pub fn remember(entries: &mut Vec<Entry>, chat: &str, request: &str, outcome: &str, at: u64) {
     let request = clip(request, 200);
     if request.is_empty() {
         return;
@@ -70,9 +73,16 @@ pub fn remember(entries: &mut Vec<Entry>, request: &str, outcome: &str, at: u64)
         at,
         request,
         outcome: clip(outcome, 240),
+        chat: chat.to_string(),
     });
     let extra = entries.len().saturating_sub(KEPT);
     entries.drain(..extra);
+    save(entries);
+}
+
+/// A deleted chat: its requests go too.
+pub fn forget_chat(entries: &mut Vec<Entry>, chat: &str) {
+    entries.retain(|e| e.chat != chat);
     save(entries);
 }
 
@@ -94,35 +104,48 @@ fn age(secs: u64) -> String {
 
 /// The memory text for the brain. Never empty: with memory on, the brain
 /// also keeps this session's earlier tasks for follow-ups (it drops them
-/// when the memory is empty). Newest requests win when it is too long.
-pub fn compose(entries: &[Entry], language: &str, now: u64) -> String {
+/// when the memory is empty). This chat's requests come first and take most
+/// of the room; the other chats' newest follow, for "lo de ayer" across
+/// chats. Newest requests win when it is too long.
+pub fn compose(entries: &[Entry], chat: &str, language: &str, now: u64) -> String {
     let lang = match language {
         "es" => "Spanish",
         "en" => "English",
         _ => "",
     };
     let mut head = String::from(
-        "Freefall for Windows. The user's own earlier requests in this app and how each ended, oldest first. \
-         Use them to resolve follow-ups (\"close it\", \"again\", \"the same as before\", \"that file\").",
+        "Freefall for Windows. The user's own earlier requests and how each ended, oldest first. \
+         Use this chat's requests to resolve follow-ups (\"close it\", \"again\", \"the same as before\", \"that file\"); \
+         use the other chats' only when the user refers to them.",
     );
     if !lang.is_empty() {
         head.push_str(&format!(" The user writes in {lang}; reply in {lang}."));
     }
-    let mut lines: Vec<String> = Vec::new();
-    let mut used = head.len() + 1;
-    for e in entries.iter().rev() {
-        let line = format!("- {}: \"{}\" -> {}", age(now.saturating_sub(e.at)), e.request, e.outcome);
-        if used + line.len() + 1 > CAP {
-            break;
+    let line = |e: &Entry| format!("- {}: \"{}\" -> {}", age(now.saturating_sub(e.at)), e.request, e.outcome);
+    let mut used = head.len() + 40;
+    let pick = |filter: &dyn Fn(&Entry) -> bool, room: usize, used: &mut usize| {
+        let mut out = Vec::new();
+        for e in entries.iter().rev().filter(|e| filter(e)) {
+            let l = line(e);
+            if *used + l.len() + 1 > room {
+                break;
+            }
+            *used += l.len() + 1;
+            out.push(l);
         }
-        used += line.len() + 1;
-        lines.push(line);
+        out.reverse();
+        out
+    };
+    let here = pick(&|e: &Entry| e.chat == chat, CAP * 3 / 4, &mut used);
+    let other = pick(&|e: &Entry| e.chat != chat, CAP, &mut used);
+    let mut text = head;
+    text.push_str("\nThis chat:\n");
+    text.push_str(&if here.is_empty() { "(no earlier requests yet)".to_string() } else { here.join("\n") });
+    if !other.is_empty() {
+        text.push_str("\nOther chats:\n");
+        text.push_str(&other.join("\n"));
     }
-    if lines.is_empty() {
-        return head + "\n(no earlier requests yet)";
-    }
-    lines.reverse();
-    head + "\n" + &lines.join("\n")
+    text
 }
 
 /// The request running now and what was learned about it so far.
@@ -159,9 +182,10 @@ mod tests {
                 at: 1000 + i,
                 request: format!("request {i} {}", "x".repeat(150)),
                 outcome: "done".into(),
+                chat: "a".into(),
             });
         }
-        let m = compose(&v, "es", 2000);
+        let m = compose(&v, "a", "es", 2000);
         assert!(m.len() <= CAP, "{}", m.len());
         assert!(m.contains("request 29"));
         assert!(!m.contains("request 0 "));
@@ -173,7 +197,23 @@ mod tests {
 
     #[test]
     fn empty_memory_still_says_something() {
-        assert!(!compose(&[], "", 0).trim().is_empty());
+        assert!(!compose(&[], "", "", 0).trim().is_empty());
+    }
+
+    #[test]
+    fn this_chat_first_then_the_others() {
+        let e = |chat: &str, request: &str| Entry {
+            at: 10,
+            request: request.into(),
+            outcome: "done".into(),
+            chat: chat.into(),
+        };
+        let v = vec![e("a", "abre notepad"), e("b", "abre calc"), e("a", "escribe hola")];
+        let m = compose(&v, "a", "es", 20);
+        let (here, other) = m.split_once("Other chats:").unwrap();
+        assert!(here.contains("abre notepad") && here.contains("escribe hola") && !here.contains("abre calc"));
+        assert!(other.contains("abre calc"));
+        assert!(!compose(&v, "c", "es", 20).split_once("Other chats:").unwrap().0.contains("abre"));
     }
 
     #[test]

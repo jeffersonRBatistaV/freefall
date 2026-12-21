@@ -855,7 +855,9 @@ class Session:
                 if not isinstance(text, str) or len(text) > MAX_MEMORY_CHARS:
                     raise ValueError("invalid memory")
                 self.memory = text.strip()
-                if not self.memory:  # Memory turned off or cleared: forget the earlier tasks too
+                # Memory turned off or cleared, or another chat (reset): the
+                # earlier tasks of this session no longer apply.
+                if not self.memory or d.get("reset") is True:
                     self._history.clear()
             case "answer.insert":
                 await self.insert_answer(d.get("text"))
@@ -871,9 +873,11 @@ class Session:
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
-                # Only from a client bound to one target app: its tables hold
-                # that app's elements and nothing else (PROTOCOL.md).
-                if not self.target_app or self.local:
+                # From a client bound to one target app (its tables hold that
+                # app's elements and nothing else, PROTOCOL.md), or one that
+                # captures the whole screen and lists the frontmost app's
+                # elements that the frame already shows (ax.elements.front).
+                if not self.element_tables:
                     raise ValueError("element tables need a client with a target app")
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
@@ -967,6 +971,12 @@ class Session:
                 self._published_tasks[t.id] = version
 
     @property
+    def element_tables(self):
+        """Accessibility tables come in: the target app's, or on a full-screen
+        client the frontmost app's (capability ax.elements.front)."""
+        return not self.local and (bool(self.target_app) or "ax.elements.front" in self.capabilities)
+
+    @property
     def private_capture(self):
         """Frames show only the target app's windows (Private mode)."""
         return bool(self.target_app) and self.capture_mode == "app" and not self.local
@@ -1005,7 +1015,7 @@ class Session:
             gate=WireGate(self, decision),
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            elements=self.elements if self.element_tables else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
@@ -1499,7 +1509,7 @@ class Session:
                         grounder = None
                 ax = self.ax_query if "ax.query" in self.capabilities else None
                 decider = get_decider(cfg.decider, cfg)
-                elements = self.elements if self.target_app and not self.local else None
+                elements = self.elements if self.element_tables else None
                 resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
                 agent = LiveAgent(self, backend, resolver, decider, speak=speak)
                 await agent.start()

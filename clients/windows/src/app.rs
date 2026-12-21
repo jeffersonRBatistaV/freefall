@@ -170,6 +170,8 @@ fn session_thread(spec: SessionSpec, rx: mpsc::Receiver<AgentCommand>, mut emit:
             };
         }
         cfg.confirmations = spec.confirmations;
+        // Full screen: the frontmost app's elements go with each frame.
+        cfg.front_elements = true;
         let setup = Setup {
             brain_url: spec.brain_url.clone(),
             cfg,

@@ -170,6 +170,11 @@ function waitForAnswer() {
 
 function onAgent(e) {
   if (!["log", "connected"].includes(e.kind)) clearTimeout(waitTimer);
+  handleAgent(e);
+  if (!["log", "connected", "label"].includes(e.kind)) saveFeed();
+}
+
+function handleAgent(e) {
   switch (e.kind) {
     case "connected": break;
     case "consent_needed":
@@ -209,6 +214,7 @@ function onAgent(e) {
       break;
     case "task":
       // A task this window did not start (Claude Code over MCP): show what it is.
+      if (e.state === "active" && e.title) touchChat(e.title); // a spoken request names the chat too
       if (e.state === "active" && !steps) newTask(e.title);
       if (e.state === "done") { label(t("done")); steps = null; }
       else if (e.state === "stopped") { label(t("taskStopped")); steps = null; }
@@ -234,6 +240,94 @@ function saveHistory(e) {
   localStorage.setItem("history", JSON.stringify(h.slice(0, 50)));
 }
 
+// ---------- chats ----------
+// Each chat keeps its own feed (here) and its own requests in the memory
+// (the Rust side, set_chat); the brain sees this chat's requests first and
+// the other chats' newest after them.
+let chats = [];
+let chatId = "";
+let emptyTemplate = null;
+let deleteArmed = 0;
+
+function newChatObj() { return { id: crypto.randomUUID(), title: "", updated: Date.now() }; }
+function saveChats() {
+  localStorage.setItem("chats", JSON.stringify(chats));
+  localStorage.setItem("chat:active", chatId);
+}
+function loadChats() {
+  try { chats = JSON.parse(localStorage.getItem("chats") || "[]"); } catch { chats = []; }
+  chatId = localStorage.getItem("chat:active") || "";
+  if (!chats.length) chats.push(newChatObj());
+  if (!chats.some((c) => c.id === chatId)) chatId = chats[0].id;
+  saveChats();
+}
+// The feed as shown, without questions that can no longer be answered.
+function saveFeed() {
+  if (!chatId) return;
+  const copy = $("feed").cloneNode(true);
+  for (const n of copy.querySelectorAll(".ask, .empty")) n.remove();
+  try { localStorage.setItem("chat:" + chatId, copy.innerHTML); } catch { /* full: keep going */ }
+}
+function renderChatPick() {
+  const pick = $("chat-pick");
+  pick.innerHTML = "";
+  for (const c of [...chats].sort((a, b) => b.updated - a.updated)) {
+    pick.append(el("option", { value: c.id }, c.title || t("untitledChat")));
+  }
+  pick.value = chatId;
+}
+function busy() { return !!steps; }
+function showChat() {
+  const f = $("feed");
+  f.innerHTML = localStorage.getItem("chat:" + chatId) || "";
+  if (!f.children.length && emptyTemplate) f.append(emptyTemplate.cloneNode(true));
+  steps = null; stepItems = {}; thinking = null;
+  renderChatPick();
+  saveChats();
+  call("set_chat", { id: chatId }).catch(() => {});
+  f.lastElementChild?.scrollIntoView({ block: "end" });
+}
+function switchChat(id) {
+  if (id === chatId) return;
+  if (busy()) { notice(t("chatBusy")); renderChatPick(); return; }
+  saveFeed();
+  chatId = id;
+  showChat();
+}
+function newChat() {
+  if (busy()) { notice(t("chatBusy")); return; }
+  saveFeed();
+  // An empty chat is reused instead of piling up.
+  const blank = chats.find((c) => !c.title);
+  const c = blank || newChatObj();
+  if (!blank) chats.push(c);
+  c.updated = Date.now();
+  chatId = c.id;
+  showChat();
+  $("text").focus();
+}
+function deleteChat() {
+  if (busy()) { notice(t("chatBusy")); return; }
+  if (Date.now() - deleteArmed > 4000) { deleteArmed = Date.now(); notice(t("deleteAgain")); return; }
+  deleteArmed = 0;
+  const gone = chatId;
+  localStorage.removeItem("chat:" + gone);
+  call("forget_chat", { id: gone }).catch(() => {});
+  chats = chats.filter((c) => c.id !== gone);
+  if (!chats.length) chats.push(newChatObj());
+  chatId = [...chats].sort((a, b) => b.updated - a.updated)[0].id;
+  showChat();
+  notice(t("chatDeleted"));
+}
+function touchChat(text) {
+  const c = chats.find((x) => x.id === chatId);
+  if (!c) return;
+  if (!c.title) c.title = text.length > 48 ? text.slice(0, 47) + "…" : text;
+  c.updated = Date.now();
+  saveChats();
+  renderChatPick();
+}
+
 // ---------- composer ----------
 
 async function sendText() {
@@ -241,7 +335,9 @@ async function sendText() {
   const text = box.value.trim();
   if (!text) return;
   box.value = "";
+  touchChat(text);
   newTask(text);
+  saveFeed();
   waitForAnswer();
   await call("send_text", { text }).catch(() => clearTimeout(waitTimer));
 }
@@ -295,6 +391,7 @@ const RECOMMENDED = {
   stt: { openai: "gpt-4o-mini-transcribe", gemini: "gemini-3.1-flash-lite", deepseek: "asr", groq: "whisper-large-v3-turbo" },
 };
 const NO_LIST = ["chatgpt"];
+const EFFORTS = ["off", "low", "medium", "high"];
 // Their model lists are public: shown before a key is typed.
 const PUBLIC_LIST = ["openrouter", "vercel"];
 const modelCache = new Map();
@@ -322,6 +419,13 @@ function fetchModels(v) {
 function modelPicker(role, spec, { inlineKey = false, onChange = () => {} } = {}) {
   let v = vendor(spec) || (role === "planner" ? ROLE_VENDORS.planner[0] : "");
   let current = spec.includes(":") ? spec.slice(spec.indexOf(":") + 1) : "";
+  // The @level variant (reasoning effort): "deepseek-flash@high".
+  let effort = "";
+  const at = current.lastIndexOf("@");
+  if (at > 0 && EFFORTS.includes(current.slice(at + 1).toLowerCase())) {
+    effort = current.slice(at + 1).toLowerCase();
+    current = current.slice(0, at);
+  }
   const none = role === "decider" ? t("deciderNone") : role === "stt" ? t("sttNone") : null;
   const vendorSel = el("select", { "aria-label": t("pickProvider") });
   if (none) vendorSel.append(el("option", { value: "" }, none));
@@ -332,12 +436,18 @@ function modelPicker(role, spec, { inlineKey = false, onChange = () => {} } = {}
   const modelSel = el("select", { "aria-label": t("pickModel") });
   const other = textInput(current, { placeholder: t("modelIdPlaceholder"), "aria-label": t("modelId") });
   const status = el("small", { class: "picker-status" });
+  const effortSel = el("select", { "aria-label": t("effort") },
+    el("option", { value: "" }, t("effortAuto")),
+    ...EFFORTS.map((e) => el("option", { value: e }, t("effort_" + e))));
+  effortSel.value = effort;
+  const effortRow = role === "stt" ? null
+    : el("label", { class: "field picker-effort" }, el("span", {}, t("effort")), effortSel, el("small", {}, t("effortHelp")));
   const keyBox = el("div");
   const modelRow = el("div", { class: "picker-model" }, modelSel, other);
   const reload = el("button", { class: "btn small", type: "button", onclick: () => { modelCache.clear(); load(); } }, t("reloadModels"));
   const box = el("div", { class: "picker" },
     el("div", { class: "field" }, el("span", {}, t("role_" + role)), vendorSel, el("small", {}, t("role_" + role + "Help"))),
-    keyBox, modelRow, el("div", { class: "picker-foot" }, status, reload));
+    keyBox, modelRow, effortRow, el("div", { class: "picker-foot" }, status, reload));
 
   const showOther = (on) => { other.classList.toggle("hidden", !on); if (on && !other.value) other.focus(); };
   const renderKey = () => {
@@ -353,8 +463,9 @@ function modelPicker(role, spec, { inlineKey = false, onChange = () => {} } = {}
     modelSel.innerHTML = "";
     status.textContent = "";
     status.classList.remove("bad");
-    if (!v) { modelRow.classList.add("hidden"); reload.classList.add("hidden"); onChange(); return; }
+    if (!v) { modelRow.classList.add("hidden"); reload.classList.add("hidden"); effortRow?.classList.add("hidden"); onChange(); return; }
     modelRow.classList.remove("hidden");
+    effortRow?.classList.toggle("hidden", NO_LIST.includes(v));
     reload.classList.toggle("hidden", NO_LIST.includes(v));
     const rec = RECOMMENDED[role][v];
     if (NO_LIST.includes(v)) {
@@ -401,6 +512,7 @@ function modelPicker(role, spec, { inlineKey = false, onChange = () => {} } = {}
   vendorSel.addEventListener("change", () => { v = vendorSel.value; current = ""; other.value = ""; renderKey(); load(); });
   modelSel.addEventListener("change", () => { showOther(modelSel.value === "__other"); current = modelSel.value === "__other" ? other.value : modelSel.value; onChange(); });
   other.addEventListener("input", () => { current = other.value.trim(); onChange(); });
+  effortSel.addEventListener("change", () => { effort = effortSel.value; onChange(); });
   renderKey();
   load();
   return {
@@ -408,7 +520,9 @@ function modelPicker(role, spec, { inlineKey = false, onChange = () => {} } = {}
     value() {
       if (!v) return "";
       const m = modelSel.classList.contains("hidden") || modelSel.value === "__other" || !modelSel.value ? other.value.trim() : modelSel.value;
-      return m ? `${v}:${m}` : "";
+      if (!m) return "";
+      const e = effortRow && !NO_LIST.includes(v) ? effortSel.value : "";
+      return `${v}:${m}${e ? "@" + e : ""}`;
     },
   };
 }
@@ -607,6 +721,12 @@ async function main() {
   renderStatus();
   renderMain();
 
+  emptyTemplate = $("empty").cloneNode(true);
+  loadChats();
+  showChat();
+  $("chat-pick").addEventListener("change", (e) => switchChat(e.target.value));
+  $("new-chat").addEventListener("click", newChat);
+  $("delete-chat").addEventListener("click", deleteChat);
   await listen("agent", (ev) => onAgent(ev.payload));
   await listen("brain", (ev) => { brain = ev.payload; renderStatus(); if (brain.state === "error") notice(brain.message); });
   await listen("talk", (ev) => talkState(ev.payload));

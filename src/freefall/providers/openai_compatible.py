@@ -44,6 +44,7 @@ class OpenAICompatibleProvider:
     supports_images = True
     supports_audio_in = False
     vendor = "openai-compatible"
+    effort = ""  # the spec's @level (providers/effort.py); wins over config reasoning_effort
 
     def __init__(
         self,
@@ -76,8 +77,16 @@ class OpenAICompatibleProvider:
         return h
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
-        p = build_payload(self.model, messages, images, max_tokens)
-        if self.think_off:
+        from .effort import extra_tokens
+
+        p = build_payload(self.model, messages, images, max_tokens + extra_tokens(self.effort))
+        if self.effort:
+            p["reasoning_effort"] = "none" if self.effort == "off" else self.effort
+            if self.effort != "off" and self.think_off:
+                p["think"] = True
+            elif self.think_off:
+                p.update(OLLAMA_THINK_OFF)
+        elif self.think_off:
             p.update(OLLAMA_THINK_OFF)
         elif self.reasoning_effort:
             p["reasoning_effort"] = self.reasoning_effort
