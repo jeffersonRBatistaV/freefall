@@ -165,7 +165,16 @@ function askCard(title, body, yes, no, onAnswer, seconds) {
   yesBtn.focus();
 }
 
+// A request that gets no answer at all says so, instead of sitting there.
+const NO_ANSWER_MS = 45000;
+let waitTimer = null;
+function waitForAnswer() {
+  clearTimeout(waitTimer);
+  waitTimer = setTimeout(() => feed(el("div", { class: "error" }, t("noAnswer"))), NO_ANSWER_MS);
+}
+
 function onAgent(e) {
+  if (!["log", "connected"].includes(e.kind)) clearTimeout(waitTimer);
   switch (e.kind) {
     case "connected": break;
     case "consent_needed":
@@ -238,14 +247,15 @@ async function sendText() {
   if (!text) return;
   box.value = "";
   newTask(text);
-  await call("send_text", { text }).catch(() => {});
+  waitForAnswer();
+  await call("send_text", { text }).catch(() => clearTimeout(waitTimer));
 }
 
 function talkState(state) {
   talking = state === "listening";
   $("talk").classList.toggle("listening", talking);
   if (state === "listening") { $("empty")?.remove(); label(t("listening")); steps = feed(el("ol", { class: "steps" })); stepItems = {}; }
-  if (state === "sent") label(t("talkSent"));
+  if (state === "sent") { label(t("talkSent")); waitForAnswer(); }
 }
 
 // ---------- sheet: onboarding and settings ----------
@@ -374,6 +384,7 @@ async function finishWizard() {
   wizard.keys = {};
   await load();
   showSheet(false);
+  refreshApps();
   label(t("allSet"));
 }
 

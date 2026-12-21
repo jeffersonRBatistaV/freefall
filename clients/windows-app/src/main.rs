@@ -93,6 +93,17 @@ fn python() -> Result<PathBuf, String> {
         })
 }
 
+/// %LOCALAPPDATA%\Freefall\brain.log: what the brain printed, for when a task
+/// goes nowhere. Started fresh with each brain. No keys are in it: the brain
+/// reads them from its environment and never prints them.
+fn brain_log() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Freefall");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("brain.log");
+    let _ = std::fs::write(&path, "");
+    Some(path)
+}
+
 fn model_setup(s: &Settings) -> ModelSetup {
     let keys = settings::needed_keys(s)
         .into_iter()
@@ -118,7 +129,11 @@ fn restart(app: AppHandle) {
         let setup = model_setup(&shared.settings.lock().unwrap());
         let started = (|| -> Result<RunningBrain, String> {
             let python = python()?;
-            let asked = freefall_client_core::transport::loopback_addr(DEFAULT_BRAIN_URL)?;
+            let mut asked = freefall_client_core::transport::loopback_addr(DEFAULT_BRAIN_URL)?;
+            // FREEFALL_PORT, as the brain and `freefall mcp` read it.
+            if let Some(port) = std::env::var("FREEFALL_PORT").ok().and_then(|p| p.parse().ok()) {
+                asked.set_port(port);
+            }
             let addr = match owner::place(asked, &|a| owner::listener(a, std::time::Duration::from_secs(1)))? {
                 Place::Start { addr, .. } => addr,
                 Place::Use(a) => {
@@ -129,7 +144,7 @@ fn restart(app: AppHandle) {
                 }
             };
             let token = owner::random_hex()?;
-            let process = winapp::start_brain(&python, addr, &token, &setup)?;
+            let process = winapp::start_brain(&python, addr, &token, &setup, brain_log().as_deref())?;
             Ok(RunningBrain {
                 _process: process,
                 url: owner::url(addr),
@@ -567,6 +582,8 @@ fn main() {
         ..Default::default()
     };
     tauri::Builder::default()
+        // First: a second launch exits here and shows this window instead.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {

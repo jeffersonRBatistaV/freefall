@@ -93,8 +93,14 @@ pub fn brain_command(python: &Path, addr: SocketAddr, token: &str, setup: &Model
 }
 
 /// Start the brain for the window on `addr` and wait until it listens.
-pub fn start_brain(python: &Path, addr: SocketAddr, token: &str, setup: &ModelSetup) -> Result<StartedBrain, String> {
-    StartedBrain::start(brain_command(python, addr, token, setup), addr, brain::START_WAIT)
+pub fn start_brain(
+    python: &Path,
+    addr: SocketAddr,
+    token: &str,
+    setup: &ModelSetup,
+    log: Option<&Path>,
+) -> Result<StartedBrain, String> {
+    StartedBrain::start_logged(brain_command(python, addr, token, setup), addr, brain::START_WAIT, log)
 }
 
 /// How a window session is opened.
