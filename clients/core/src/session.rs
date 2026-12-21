@@ -335,6 +335,18 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_AUDIO_END, &data)
     }
 
+    /// Where a point of frame `frame_seq` (the newest frame when None) is
+    /// on the screen, in global pixels: for the companion that shows where
+    /// the agent is about to act. None when that frame is gone or the point
+    /// is outside it.
+    pub fn to_screen(&self, frame_seq: Option<u32>, x: f64, y: f64) -> Option<(f64, f64)> {
+        let m = match frame_seq {
+            Some(seq) => self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| m),
+            None => self.frames.back().map(|(_, m)| m),
+        }?;
+        m.to_global(x.round() as i64, y.round() as i64).ok()
+    }
+
     /// Clear a stop from Esc twice so the next request can run, as the Mac
     /// app does when the user asks again. Nothing held survives a stop.
     pub fn resume(&mut self) {

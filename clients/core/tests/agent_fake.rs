@@ -137,8 +137,9 @@ fn consent_first_then_frames_only_while_a_task_runs() {
         Event::Planned {
             cmd_id: "c1".into(),
             line: "click 10 20".into(),
-            x: Some(10.0),
-            y: Some(20.0)
+            // The fake frame shows its display 1:1: the pixel's center.
+            x: Some(10.5),
+            y: Some(20.5)
         }
     );
     wait_for(&events, |e| matches!(e, Event::Result { cmd_id, .. } if cmd_id == "c1"));

@@ -65,7 +65,8 @@ pub enum Event {
     Label { label: String, detail: Option<String> },
     /// A reply to show (and speak, when spoken replies are on).
     Say { text: String },
-    /// A command line the brain planned, with where it acts, if anywhere.
+    /// A command line the brain planned, with where it acts on the screen
+    /// (global pixels), if anywhere.
     Planned {
         cmd_id: String,
         line: String,
@@ -369,11 +370,13 @@ impl<T: Transport> Session<T> {
             BrainEvent::Say(s) => emit(Event::Say { text: s.text }),
             BrainEvent::Commands(cmds) => {
                 for w in cmds.cmds {
+                    // Frame pixels to screen pixels, for the companion.
+                    let at = w.target.and_then(|t| self.c.to_screen(w.frame_seq.or(w.seq), t.x, t.y));
                     emit(Event::Planned {
                         cmd_id: w.cmd_id,
                         line: w.line,
-                        x: w.target.map(|t| t.x),
-                        y: w.target.map(|t| t.y),
+                        x: at.map(|p| p.0),
+                        y: at.map(|p| p.1),
                     });
                 }
             }
