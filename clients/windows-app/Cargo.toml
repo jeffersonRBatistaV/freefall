@@ -34,6 +34,14 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+# custom-protocol: a production build (assets served from the binary, no
+# build-machine folder in it). The Tauri CLI turns it on for `tauri build`;
+# plain `cargo build` (build-msi.ps1) needs it here. Off with
+# --no-default-features for a dev build against a dev server.
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

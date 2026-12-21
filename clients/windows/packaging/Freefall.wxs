@@ -3,10 +3,12 @@
   signed embeddable CPython with the brain and its pinned dependencies). WiX
   Toolset 5 and its UI extension, built by build-msi.ps1, which stages the
   files and passes the three variables below.
-  Per-machine install into Program Files; bin\ goes on PATH. A Start menu
-  entry "Freefall" runs freefall.cmd, which starts the brain and asks for
-  tasks. The installer shows the license, progress, and a last page that says
+  Per-machine install into Program Files; bin\ goes on PATH. The Start menu
+  entry "Freefall console" runs freefall.cmd, which starts the brain and asks
+  for tasks. The installer shows the license, progress, and a last page that says
   where Freefall went and how to start it. Apps and features lists it.
+  The Start menu entry "Freefall" opens the window (bin\freefall-app.exe);
+  "Freefall console" runs freefall.cmd as before.
 
   Built on the public msi job, which also installs it, checks the Start menu
   entry and the Apps and features entry, and removes it (check-msi.ps1).
@@ -50,7 +52,12 @@
       <Component Id="StartMenuEntry" Guid="3F6C1B7A-9D2E-4E51-A8C4-6B0F2D9E7C13">
         <Shortcut Id="FreefallStart"
                   Name="Freefall"
-                  Description="Start the Freefall brain and give it tasks"
+                  Description="Open the Freefall window"
+                  Target="[INSTALLFOLDER]bin\freefall-app.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="FreefallConsole"
+                  Name="Freefall console"
+                  Description="Start the Freefall brain and give it tasks in a console"
                   Target="[INSTALLFOLDER]freefall.cmd"
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\Freefall" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
