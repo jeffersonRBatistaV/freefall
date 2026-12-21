@@ -11,7 +11,7 @@
 
   <header class="bar">
     <div class="brand">
-      <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="56" fill="#1d4ed8"/><path d="M128 52 L176 140 L140 132 L128 204 L116 132 L80 140 Z" fill="#fff"/></svg>
+      <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="56" class="mark-bg"/><path d="M128 52 L176 140 L140 132 L128 204 L116 132 L80 140 Z" class="mark-fg"/></svg>
       Freefall
     </div>
     <div class="status" id="status" role="status"><span class="dot" id="dot"></span><span id="status-text"></span></div>
@@ -45,12 +45,15 @@
     </div>
 
     <form class="composer" id="composer">
-      <textarea id="text" rows="1" data-i18n-placeholder="placeholder" data-i18n-aria="placeholder" aria-label="Ask Freefall to do something" placeholder="Ask Freefall to do something"></textarea>
-      <button type="submit" class="btn primary send" id="send" data-i18n="send">Send</button>
-      <button type="button" class="talk" id="talk" data-i18n-title="holdToTalk" title="Hold to talk">
-        <svg viewBox="0 0 256 256" aria-hidden="true"><path d="M128 40 L188 150 L142 140 L128 220 L114 140 L68 150 Z"/></svg>
-      </button>
-      <button type="button" class="btn stop" id="stop" data-i18n="stop">Stop</button>
+      <textarea id="text" rows="2" data-i18n-placeholder="placeholder" data-i18n-aria="placeholder" aria-label="Ask Freefall to do something" placeholder="Ask Freefall to do something"></textarea>
+      <div class="controls">
+        <button type="button" class="talk" id="talk" data-i18n-title="holdToTalk" title="Hold to talk">
+          <svg viewBox="0 0 256 256" aria-hidden="true"><path d="M128 40 L188 150 L142 140 L128 220 L114 140 L68 150 Z"/></svg>
+          <span data-i18n="holdToTalk">Hold to talk</span>
+        </button>
+        <button type="submit" class="send" id="send" data-i18n="send">Send</button>
+        <button type="button" class="stop" id="stop" data-i18n="stop">Stop</button>
+      </div>
     </form>
     <div class="hint" id="hint"></div>
   </section>

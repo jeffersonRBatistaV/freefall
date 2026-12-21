@@ -58,12 +58,19 @@ impl ModelSetup {
 /// The key variable each vendor's adapter reads.
 pub fn key_env(vendor: &str) -> Option<&'static str> {
     Some(match vendor {
-        "openai" => "OPENAI_API_KEY",
-        "anthropic" => "ANTHROPIC_API_KEY",
-        "gemini" | "google" => "GEMINI_API_KEY",
+        // The brain's vendor names and aliases (freefall.providers.VENDORS).
+        "openai" | "openai-responses" | "openai-realtime" | "realtime" => "OPENAI_API_KEY",
+        "anthropic" | "claude" => "ANTHROPIC_API_KEY",
+        "gemini" | "google" | "gemini-live" | "gemini-computer-use" => "GEMINI_API_KEY",
         "openrouter" => "OPENROUTER_API_KEY",
         "deepseek" => "DEEPSEEK_API_KEY",
+        "vercel" => "AI_GATEWAY_API_KEY",
+        "openai-compatible" => "OPENAI_COMPATIBLE_API_KEY",
+        // Optional: stock local Ollama needs none.
+        "ollama" => "OLLAMA_API_KEY",
         "groq" => "GROQ_API_KEY",
+        "deepgram" => "DEEPGRAM_API_KEY",
+        // lmstudio, vllm (local, no key), chatgpt/codex (Codex sign-in), fake.
         _ => return None,
     })
 }
@@ -181,6 +188,9 @@ mod tests {
 
     #[test]
     fn hosted_services_are_named_and_the_decider_defaults_to_local() {
+        assert_eq!(key_env("claude"), Some("ANTHROPIC_API_KEY"));
+        assert_eq!(key_env("vercel"), Some("AI_GATEWAY_API_KEY"));
+        assert_eq!(key_env("lmstudio"), None);
         let s = ModelSetup {
             provider: "anthropic:claude-haiku-5-5".into(),
             ..Default::default()

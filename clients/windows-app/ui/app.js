@@ -12,12 +12,25 @@ const PRESETS = {
   anthropic: { name: "Anthropic", note: "Claude Haiku 5.5", provider: "anthropic:claude-haiku-5-5", decider: "", stt: "" },
   gemini: { name: "Google Gemini", note: "Gemini 3.1 Flash Lite", provider: "gemini:gemini-3.1-flash-lite", decider: "gemini:gemini-decision-2", stt: "gemini:gemini-3.1-flash-lite" },
   openrouter: { name: "OpenRouter", note: "Claude Haiku 5.5", provider: "openrouter:anthropic/claude-haiku-5.5", decider: "", stt: "" },
+  // deepseek-flash reads images; deepseek-v4-pro is text only and cannot plan from the screen.
+  deepseek: { name: "DeepSeek", note: "DeepSeek Flash", provider: "deepseek:deepseek-flash", decider: "", stt: "deepseek:asr" },
 };
 const VOICES = {
   openai: { name: "OpenAI", stt: "openai:gpt-4o-mini-transcribe" },
   gemini: { name: "Google Gemini", stt: "gemini:gemini-3.1-flash-lite" },
+  deepseek: { name: "DeepSeek", stt: "deepseek:asr" },
 };
-const KEY_OF = { openai: "OPENAI_API_KEY", anthropic: "ANTHROPIC_API_KEY", gemini: "GEMINI_API_KEY", google: "GEMINI_API_KEY", openrouter: "OPENROUTER_API_KEY", groq: "GROQ_API_KEY", deepseek: "DEEPSEEK_API_KEY" };
+// The brain's vendors and the key each reads (as in freefall_windows::app::key_env).
+const KEY_OF = {
+  openai: "OPENAI_API_KEY", "openai-responses": "OPENAI_API_KEY", "openai-realtime": "OPENAI_API_KEY", realtime: "OPENAI_API_KEY",
+  anthropic: "ANTHROPIC_API_KEY", claude: "ANTHROPIC_API_KEY",
+  gemini: "GEMINI_API_KEY", google: "GEMINI_API_KEY", "gemini-live": "GEMINI_API_KEY", "gemini-computer-use": "GEMINI_API_KEY",
+  openrouter: "OPENROUTER_API_KEY", deepseek: "DEEPSEEK_API_KEY", vercel: "AI_GATEWAY_API_KEY",
+  "openai-compatible": "OPENAI_COMPATIBLE_API_KEY", ollama: "OLLAMA_API_KEY", groq: "GROQ_API_KEY", deepgram: "DEEPGRAM_API_KEY",
+};
+// Vendors that run with no key: local servers, the Codex sign-in, the demo.
+const NO_KEY = ["ollama", "lmstudio", "vllm", "openai-compatible", "chatgpt", "codex", "fake"];
+const VENDORS = [...Object.keys(KEY_OF), "lmstudio", "vllm", "chatgpt", "codex"].filter((v) => !["groq", "deepgram", "realtime", "openai-realtime", "gemini-live"].includes(v));
 
 let snap = null;          // settings and which keys are saved
 let brain = { state: "idle", message: "" };
@@ -159,7 +172,8 @@ function onAgent(e) {
       break;
     case "ready": break;
     case "label":
-      if (e.label === "Thinking") label(t("thinking"));
+      // Only before the first step: once steps show, they say it.
+      if (e.label === "Thinking" && !(steps && steps.children.length)) label(t("thinking"));
       break;
     case "say":
       feed(el("div", { class: "reply" }, e.text));
@@ -241,7 +255,7 @@ function field(labelText, input, help) {
   return el("label", { class: "field" }, el("span", {}, labelText), input, help ? el("small", {}, help) : null);
 }
 function textInput(value, attrs = {}) { return el("input", { type: "text", value: value || "", spellcheck: "false", ...attrs }); }
-const KEY_NAMES = { OPENAI_API_KEY: "OpenAI", ANTHROPIC_API_KEY: "Anthropic", GEMINI_API_KEY: "Google Gemini", OPENROUTER_API_KEY: "OpenRouter", GROQ_API_KEY: "Groq", DEEPSEEK_API_KEY: "DeepSeek" };
+const KEY_NAMES = { OPENAI_API_KEY: "OpenAI", ANTHROPIC_API_KEY: "Anthropic", GEMINI_API_KEY: "Google Gemini", OPENROUTER_API_KEY: "OpenRouter", GROQ_API_KEY: "Groq", DEEPSEEK_API_KEY: "DeepSeek", AI_GATEWAY_API_KEY: "Vercel AI Gateway", OPENAI_COMPATIBLE_API_KEY: "OpenAI-compatible", OLLAMA_API_KEY: "Ollama", DEEPGRAM_API_KEY: "Deepgram" };
 function keyInput(name) {
   const saved = snap.keys[name];
   return field(t("keyFor", { name: KEY_NAMES[name] || name }), el("input", { type: "password", "data-key": name, placeholder: saved ? t("keySaved") + " ✓" : t("keyPlaceholder"), autocomplete: "off" }));
@@ -274,8 +288,12 @@ function renderWizard() {
       grid.append(el("button", { "aria-pressed": String(id === wizard.preset), onclick: () => { wizard.preset = id; renderWizard(); } },
         pr.name, el("small", {}, pr.note)));
     }
+    grid.append(el("button", { "aria-pressed": String(wizard.preset === "custom"), onclick: () => { wizard.preset = "custom"; renderWizard(); } },
+      t("customModel"), el("small", {}, t("customModelNote"))));
     root.append(progress(), el("h1", {}, t("modelTitle")), el("p", {}, t("modelBody")), grid,
       nav(true, t("next"), () => { wizard.step = 2; renderWizard(); }));
+  } else if (wizard.step === 2 && wizard.preset === "custom") {
+    renderCustomStep(root, nav, progress);
   } else if (wizard.step === 2) {
     const keyName = KEY_OF[vendor(p.provider)];
     const box = el("div");
@@ -304,8 +322,40 @@ function renderWizard() {
   }
 }
 
+// Any model the brain can run: vendor:model, typed. The key field follows the vendor.
+function renderCustomStep(root, nav, progress) {
+  const box = el("div");
+  const spec = textInput(wizard.custom || "", { placeholder: "deepseek:deepseek-flash", "aria-label": t("customSpec") });
+  const keyBox = el("div");
+  const known = el("p", { class: "known" }, t("customVendors", { list: VENDORS.join(", ") }));
+  const renderKey = () => {
+    keyBox.innerHTML = "";
+    const k = KEY_OF[vendor(spec.value.trim())];
+    if (k) keyBox.append(keyInput(k));
+  };
+  spec.addEventListener("input", renderKey);
+  renderKey();
+  box.append(progress(), el("h1", {}, t("customTitle")), el("p", {}, t("customBody")),
+    field(t("customSpec"), spec, t("customSpecHelp")), known, keyBox);
+  root.append(box, nav(true, t("next"), () => {
+    const value = spec.value.trim();
+    const v = vendor(value);
+    if (!value.includes(":") || !value.split(":")[1] || !VENDORS.includes(v) && v !== "fake") {
+      notice(t("customBad")); return;
+    }
+    Object.assign(wizard.keys, collectKeys(keyBox));
+    const k = KEY_OF[v];
+    if (k && !NO_KEY.includes(v) && !wizard.keys[k] && !snap.keys[k]) { notice(t("needKey", { name: KEY_NAMES[k] || v })); return; }
+    wizard.custom = value;
+    wizard.step = 3; renderWizard();
+  }));
+  spec.focus();
+}
+
 async function finishWizard() {
-  const p = PRESETS[wizard.preset];
+  const p = wizard.preset === "custom"
+    ? { provider: wizard.custom, decider: "", stt: "" }
+    : PRESETS[wizard.preset];
   const stt = p.stt || (wizard.voice ? VOICES[wizard.voice].stt : "");
   const settings = { ...snap.settings, provider: p.provider, decider: p.decider, stt, onboarded: true };
   await call("save_settings", { settings, keys: wizard.keys });
