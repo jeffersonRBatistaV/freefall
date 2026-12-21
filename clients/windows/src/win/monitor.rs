@@ -57,11 +57,38 @@ fn forward(e: Option<UserEvent>) {
     }
 }
 
+/// The panel's window, set by the window app ([`set_panel`]); 0 for none.
+static PANEL: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Input aimed at this window (its Allow button, its text box) is the user
+/// answering Freefall, not taking over from it. Only this window: the
+/// click-through companion covers the whole screen and must never count.
+pub fn set_panel(hwnd: isize) {
+    PANEL.store(hwnd, Ordering::SeqCst);
+}
+
+fn ours(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+    let panel = PANEL.load(Ordering::SeqCst);
+    if panel == 0 || hwnd.0.is_null() {
+        return false;
+    }
+    // SAFETY: GetAncestor accepts any handle; a stale one yields null.
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    root.0 as isize == panel || hwnd.0 as isize == panel
+}
+
 unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        forward(hooks::keyboard(wparam.0 as u32, k.vkCode, k.dwExtraInfo, now()));
+        // Typing into Freefall's own window is not a takeover; Esc always
+        // counts (Esc twice stops everything, wherever the focus is).
+        let own = k.vkCode != hooks::VK_ESCAPE
+            && ours(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() });
+        if !own {
+            forward(hooks::keyboard(wparam.0 as u32, k.vkCode, k.dwExtraInfo, now()));
+        }
     }
     // SAFETY: always pass the event on; the monitor never swallows input.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -71,7 +98,11 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT.
         let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        forward(hooks::mouse(wparam.0 as u32, m.dwExtraInfo, now()));
+        // A click on Freefall's own window (Allow, Stop) answers Freefall.
+        let own = ours(unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(m.pt) });
+        if !own {
+            forward(hooks::mouse(wparam.0 as u32, m.dwExtraInfo, now()));
+        }
     }
     // SAFETY: as above.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }

@@ -446,6 +446,10 @@ fn come_back(app: &AppHandle) {
         && let Some(w) = app.get_webview_window("main")
     {
         let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        // Windows may refuse the focus to a background app: flash it then.
+        let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
     }
 }
 
@@ -455,7 +459,12 @@ fn stop(state: State) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn confirm(state: State, id: String, approved: bool) -> Result<(), String> {
+fn confirm(app: AppHandle, state: State, id: String, approved: bool) -> Result<(), String> {
+    // Allowed: the task goes on, so the panel steps aside again first, before
+    // the allowed command runs and the next screen is taken.
+    if approved {
+        step_aside(&app);
+    }
     send(&state, Command::Confirm { id, approved })
 }
 
@@ -664,6 +673,11 @@ fn main() {
                 let _ = handle.emit_to("main", "notice", e);
             }
             show_main(&handle);
+            // Clicks and keys in the panel answer Freefall; they do not take over.
+            #[cfg(windows)]
+            if let Some(Ok(hwnd)) = handle.get_webview_window("main").map(|w| w.hwnd()) {
+                freefall_windows::win::monitor::set_panel(hwnd.0 as isize);
+            }
             if handle.state::<Shared>().settings.lock().unwrap().onboarded {
                 restart(handle);
             }
