@@ -32,6 +32,8 @@ pub struct Settings {
     /// Ask before risky steps (send, delete, pay, credentials). Off: only
     /// before closing apps; the brain's deny rules still hold.
     pub ask_before_risky: bool,
+    /// Remember earlier requests (memory.json) and send them to the brain.
+    pub remember: bool,
     /// Read replies aloud with a Windows voice.
     pub speak_replies: bool,
     /// Push-to-talk shortcut, Tauri's accelerator syntax.
@@ -56,6 +58,7 @@ impl Default for Settings {
             drive_allowed: false,
             share_for_tools: false,
             ask_before_risky: true,
+            remember: true,
             speak_replies: false,
             shortcut: "Control+Space".into(),
             companion: true,
@@ -94,6 +97,10 @@ pub fn needed_keys(s: &Settings) -> Vec<&'static str> {
     let mut keys = Vec::new();
     for spec in [&s.provider, &s.decider, &s.stt] {
         let vendor = spec.split(':').next().unwrap_or_default();
+        // A local Ollama needs no key (one is optional, for a remote one).
+        if vendor == "ollama" {
+            continue;
+        }
         if let Some(k) = freefall_windows::app::key_env(vendor)
             && !keys.contains(&k)
         {

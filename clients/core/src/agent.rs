@@ -39,6 +39,10 @@ pub enum Command {
     Stop,
     /// The user's answer to [`Event::Confirm`].
     Confirm { id: String, approved: bool },
+    /// The user's memory (earlier tasks, preferences) for the planner:
+    /// `memory.set`. Empty: memory off, and the brain forgets this session's
+    /// earlier tasks too.
+    Memory(String),
     /// Close the session.
     Quit,
 }
@@ -107,6 +111,9 @@ pub struct Setup {
     /// Claude Code starts, freefall_observe) find a fresh screen. Off: frames
     /// go only while one of this window's tasks runs.
     pub share_for_tools: bool,
+    /// Sent as `memory.set` once the session is open (see [`Command::Memory`]).
+    /// The brain keeps follow-ups within the session only while it is set.
+    pub memory: String,
 }
 
 /// How often a frame goes while a task runs (the command line uses the same).
@@ -183,6 +190,9 @@ fn serve_on<T: Transport>(
     emit(Event::Ready);
     let mut session = Session::new(c);
     session.always = setup.share_for_tools;
+    if !setup.memory.trim().is_empty() {
+        session.c.set_memory(&setup.memory)?;
+    }
     session.serve(commands, emit)
 }
 
@@ -256,6 +266,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Audio(_) | Command::AudioEnd(_) => "push to talk",
         Command::Stop => "stop",
         Command::Confirm { .. } => "a confirmation",
+        Command::Memory(_) => "memory",
         Command::Quit => "quit",
     }
 }
@@ -327,6 +338,7 @@ impl<T: Transport> Session<T> {
 
     fn command(&mut self, cmd: Command, emit: &mut impl FnMut(Event)) -> Result<(), String> {
         match cmd {
+            Command::Memory(text) => self.c.set_memory(&text)?,
             Command::Text(text) => {
                 let text = text.trim();
                 if text.is_empty() {

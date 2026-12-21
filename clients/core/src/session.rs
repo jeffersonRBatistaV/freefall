@@ -56,6 +56,9 @@ impl ClientConfig {
     }
 }
 
+/// The brain refuses a longer memory.set (MAX_MEMORY_CHARS).
+pub const MEMORY_CAP: usize = 2000;
+
 /// `start` with an owner token, when the brain did not prove it holds it.
 pub const NOT_OURS: &str = "brain not verified: the program at the brain's address did not prove it is the brain \
      this launch started, so nothing was sent. Another program may hold the port; close Freefall and start it again";
@@ -294,6 +297,13 @@ impl<T: Transport> Client<T> {
             return Ok(c);
         }
         Err(format!("{NOT_OURS} (no session.created from the brain)"))
+    }
+
+    /// `memory.set`: the user's memory for the planner, capped like the
+    /// brain caps it (2000 characters). Empty turns memory off.
+    pub fn set_memory(&mut self, text: &str) -> Result<(), String> {
+        let text: String = text.chars().take(MEMORY_CAP).collect();
+        self.send(ev::MEMORY_SET, &json!({ "text": text }))
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {

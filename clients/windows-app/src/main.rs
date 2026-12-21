@@ -14,6 +14,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod creds;
+mod memory;
 mod settings;
 
 use std::collections::BTreeMap;
@@ -51,6 +52,10 @@ struct Shared {
     mic: Mutex<Option<freefall_windows::win::mic::Mic>>,
     /// A session is being opened or replaced (one at a time).
     opening: Mutex<()>,
+    /// Earlier requests (memory.rs), newest last.
+    memory: Mutex<Vec<memory::Entry>>,
+    /// The request running now.
+    current: Mutex<Option<memory::Current>>,
     /// The panel minimized itself for a Drive task (step_aside).
     stepped_aside: std::sync::atomic::AtomicBool,
 }
@@ -197,14 +202,71 @@ fn open_session(app: &AppHandle) {
         drive_allowed: s.drive_allowed,
         share_for_tools: s.share_for_tools,
         confirmations: s.ask_before_risky,
+        memory: memory_text(&shared, &s),
     };
     let handle = app.clone();
     let tx = winapp::open_session(spec, Box::new(move |event| forward(&handle, event)));
     *shared.session.lock().unwrap() = Some((tx, mode, private));
 }
 
+/// What goes to the brain as memory.set: empty with memory off.
+fn memory_text(shared: &Shared, s: &Settings) -> String {
+    if !s.remember {
+        return String::new();
+    }
+    memory::compose(&shared.memory.lock().unwrap(), &s.language, memory::now())
+}
+
+/// Follow the running request, and keep it once it ends.
+fn track(app: &AppHandle, event: &Event) {
+    let shared = app.state::<Shared>();
+    let ended = {
+        let mut cur = shared.current.lock().unwrap();
+        match event {
+            Event::Task { state, title } if state == "active" => {
+                let c = cur.get_or_insert_with(Default::default);
+                if c.request.is_empty() {
+                    c.request = title.clone();
+                }
+                None
+            }
+            Event::Say { text } => {
+                if let Some(c) = cur.as_mut() {
+                    c.said = text.clone();
+                }
+                None
+            }
+            Event::Result { ok: false, error: Some(e), .. } => {
+                if let Some(c) = cur.as_mut() {
+                    c.error = e.clone();
+                }
+                None
+            }
+            Event::Error { message, .. } => {
+                if let Some(c) = cur.as_mut() {
+                    c.error = message.clone();
+                }
+                None
+            }
+            Event::Task { state, .. } => cur.take().map(|c| (c.request.clone(), c.outcome(state))),
+            Event::Stopped => cur.take().map(|c| (c.request.clone(), c.outcome("stopped by the user"))),
+            _ => None,
+        }
+    };
+    if let Some((request, outcome)) = ended {
+        let s = shared.settings.lock().unwrap().clone();
+        if !s.remember {
+            return;
+        }
+        memory::remember(&mut shared.memory.lock().unwrap(), &request, &outcome, memory::now());
+        let text = memory_text(&shared, &s);
+        let _ = send(&shared, Command::Memory(text));
+    }
+}
+
 /// One session event: to the panel, and the companion's part to the overlay.
 fn forward(app: &AppHandle, event: Event) {
+    track(app, &event);
     match &event {
         Event::Planned { x: Some(x), y: Some(y), line, .. } => companion(app, Some((*x, *y)), line),
         Event::Task { state, .. } if state != "active" => {
@@ -418,6 +480,10 @@ fn send_text(app: AppHandle, state: State, text: String) -> Result<(), String> {
     if state.session.lock().unwrap().is_none() {
         open_session(&app);
     }
+    *state.current.lock().unwrap() = Some(memory::Current {
+        request: text.clone(),
+        ..Default::default()
+    });
     step_aside(&app);
     send(&state, Command::Text(text))
 }
@@ -457,6 +523,17 @@ fn come_back(app: &AppHandle) {
 #[tauri::command]
 fn stop(state: State) -> Result<(), String> {
     send(&state, Command::Stop)
+}
+
+/// Settings > Forget: drop every earlier request, here and in the brain.
+#[tauri::command]
+fn forget_memory(state: State) -> Result<(), String> {
+    memory::forget(&mut state.memory.lock().unwrap());
+    let s = state.settings.lock().unwrap().clone();
+    let text = memory_text(&state, &s);
+    // No open session: the next one starts with the empty memory.
+    let _ = send(&state, Command::Memory(text));
+    Ok(())
 }
 
 #[tauri::command]
@@ -635,6 +712,7 @@ fn main() {
     let shortcut = s.shortcut.clone();
     let shared = Shared {
         settings: Mutex::new(s),
+        memory: Mutex::new(memory::load()),
         ..Default::default()
     };
     tauri::Builder::default()
@@ -662,6 +740,7 @@ fn main() {
             consent,
             talk,
             restart_brain,
+            forget_memory,
             quit
         ])
         .setup(move |app| {

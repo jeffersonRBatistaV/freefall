@@ -65,6 +65,14 @@ fn start_with(
     consent_dir: &str,
     share_for_tools: bool,
 ) -> (Sender<Command>, Receiver<Event>, Brain, std::thread::JoinHandle<()>) {
+    start_full(consent_dir, share_for_tools, "")
+}
+
+fn start_full(
+    consent_dir: &str,
+    share_for_tools: bool,
+    memory: &str,
+) -> (Sender<Command>, Receiver<Event>, Brain, std::thread::JoinHandle<()>) {
     let (client_end, brain_end) = mem_pair();
     let mut brain = Brain(brain_end);
     brain.say(
@@ -80,6 +88,7 @@ fn start_with(
         cfg,
         consent_path: Some(dir.join("client-consent.json")),
         share_for_tools,
+        memory: memory.to_string(),
     };
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (ev_tx, ev_rx) = mpsc::channel();
@@ -115,6 +124,25 @@ fn sharing_for_tools_sends_frames_between_tasks_but_never_before_consent() {
         !brain.frame_within(Duration::from_millis(1500)),
         "Stop stops sharing too"
     );
+    cmds.send(Command::Quit).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn memory_goes_after_consent_and_again_when_it_changes() {
+    let (cmds, events, mut brain, worker) = start_full("memory", false, "Earlier: opened Notepad");
+    wait_for(&events, |e| matches!(e, Event::ConsentNeeded { .. }));
+    cmds.send(Command::Consent(true)).unwrap();
+    wait_for(&events, |e| *e == Event::Ready);
+    let (kind, data) = brain.next_event();
+    assert_eq!(kind, "memory.set");
+    assert_eq!(data["text"], "Earlier: opened Notepad");
+    cmds.send(Command::Memory("x".repeat(3000))).unwrap();
+    let (kind, data) = brain.next_event();
+    assert_eq!(kind, "memory.set");
+    assert_eq!(data["text"].as_str().unwrap().len(), 2000, "capped like the brain");
+    cmds.send(Command::Text("and close it".into())).unwrap();
+    assert_eq!(brain.next_event().0, "input.text.append");
     cmds.send(Command::Quit).unwrap();
     worker.join().unwrap();
 }
@@ -266,6 +294,7 @@ fn consent_is_asked_once_per_set_of_recipients() {
         cfg: ClientConfig::new("freefall-windows/0.3"),
         consent_path: Some(dir.join("client-consent.json")),
         share_for_tools: false,
+        memory: String::new(),
     };
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (ev_tx, ev_rx) = mpsc::channel();

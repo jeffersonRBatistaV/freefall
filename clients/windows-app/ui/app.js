@@ -402,6 +402,7 @@ function renderSettings() {
   const privateBox = el("input", { type: "checkbox", checked: s.private_only });
   const toolsBox = el("input", { type: "checkbox", checked: s.share_for_tools });
   const askBox = el("input", { type: "checkbox", checked: s.ask_before_risky !== false });
+  const rememberBox = el("input", { type: "checkbox", checked: s.remember !== false });
   const uiLang = el("select", {}, ["auto", "en", "es"].map((v) => el("option", { value: v }, v === "auto" ? t("auto") : v === "en" ? "English" : "Español")));
   uiLang.value = s.language || "auto";
   const keysBox = el("div");
@@ -447,6 +448,9 @@ function renderSettings() {
     el("h2", {}, t("privacySection")),
     el("label", { class: "check" }, privateBox, el("span", {}, t("privateOnly"), el("small", {}, t("privateOnlyHelp")))),
     el("label", { class: "check" }, toolsBox, el("span", {}, t("shareTools"), el("small", {}, t("shareToolsHelp")))),
+    el("label", { class: "check" }, rememberBox, el("span", {}, t("remember"), el("small", {}, t("rememberHelp")))),
+    el("div", { class: "steps-nav" }, el("span"),
+      el("button", { class: "btn", type: "button", onclick: async () => { await call("forget_memory"); notice(t("forgotten")); } }, t("forget"))),
     el("h2", {}, t("driveSection")), driveBox,
     el("label", { class: "check" }, askBox, el("span", {}, t("askRisky"), el("small", {}, t("askRiskyHelp")))),
     field(t("uiLanguage"), uiLang),
@@ -455,7 +459,7 @@ function renderSettings() {
       el("button", { class: "btn primary", type: "button", onclick: async () => {
         const settings = { ...s, provider: provider.value.trim(), decider: decider.value.trim(), stt: stt.value.trim(),
           stt_language: lang.value.trim(), shortcut: shortcut.value.trim(), speak_replies: speakBox.checked,
-          companion: companionBox.checked, private_only: privateBox.checked, share_for_tools: toolsBox.checked, ask_before_risky: askBox.checked, drive_allowed: driveAllowed, language: uiLang.value };
+          companion: companionBox.checked, private_only: privateBox.checked, share_for_tools: toolsBox.checked, ask_before_risky: askBox.checked, remember: rememberBox.checked, drive_allowed: driveAllowed, language: uiLang.value };
         if (!settings.drive_allowed && settings.mode === "drive") settings.mode = "dry-run";
         await call("save_settings", { settings, keys: collectKeys(keysBox) });
         await load();
