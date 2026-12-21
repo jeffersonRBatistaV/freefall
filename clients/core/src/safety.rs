@@ -94,6 +94,9 @@ impl InputArbiter {
         }
     }
     pub fn observe(&mut self, e: UserEvent, agent_busy: bool) -> Decision {
+        const MOVE_WINDOW: f64 = 0.5;
+        const MOVE_SPAN: f64 = 0.3;
+        const MOVE_EVENTS: usize = 8;
         if e.tag == EVENT_TAG {
             return Decision::Ignore;
         }
@@ -113,9 +116,14 @@ impl InputArbiter {
         match e.kind {
             UserEventKind::KeyDown { .. } | UserEventKind::MouseDown | UserEventKind::Scroll => Decision::Interrupt,
             UserEventKind::MouseMove => {
-                self.moves.retain(|t| e.t - t <= 0.25);
+                // A deliberate move, not a nudge: the mouse keeps moving for
+                // MOVE_SPAN (a bump of the desk or the hand settling after
+                // the Send click lasts less). Clicks, keys and scrolls still
+                // take over at once.
+                self.moves.retain(|t| e.t - t <= MOVE_WINDOW);
                 self.moves.push(e.t);
-                if self.moves.len() >= 3 {
+                let span = e.t - self.moves.first().copied().unwrap_or(e.t);
+                if self.moves.len() >= MOVE_EVENTS && span >= MOVE_SPAN {
                     Decision::Interrupt
                 } else {
                     Decision::Ignore
@@ -209,9 +217,20 @@ mod tests {
             tag: 0,
             t,
         };
+        // A nudge: a few moves in a fifth of a second.
         assert_eq!(a.observe(mv(1.0), true), Decision::Ignore);
         assert_eq!(a.observe(mv(1.1), true), Decision::Ignore);
-        assert_eq!(a.observe(mv(1.2), true), Decision::Interrupt);
+        assert_eq!(a.observe(mv(1.2), true), Decision::Ignore);
+        // A deliberate move: the mouse keeps going for 0.3 s.
+        let mut d = Decision::Ignore;
+        for i in 0..10 {
+            d = a.observe(mv(3.0 + 0.04 * f64::from(i)), true);
+            if d == Decision::Interrupt {
+                assert!(i >= 7, "took over after {i} moves");
+                break;
+            }
+        }
+        assert_eq!(d, Decision::Interrupt);
     }
 
     #[test]

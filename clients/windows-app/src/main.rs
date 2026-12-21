@@ -51,6 +51,8 @@ struct Shared {
     mic: Mutex<Option<freefall_windows::win::mic::Mic>>,
     /// A session is being opened or replaced (one at a time).
     opening: Mutex<()>,
+    /// The panel minimized itself for a Drive task (step_aside).
+    stepped_aside: std::sync::atomic::AtomicBool,
 }
 
 type State<'a> = tauri::State<'a, Shared>;
@@ -204,8 +206,15 @@ fn open_session(app: &AppHandle) {
 fn forward(app: &AppHandle, event: Event) {
     match &event {
         Event::Planned { x: Some(x), y: Some(y), line, .. } => companion(app, Some((*x, *y)), line),
-        Event::Task { state, .. } if state != "active" => companion(app, None, ""),
-        Event::Stopped | Event::Ended { .. } => companion(app, None, ""),
+        Event::Task { state, .. } if state != "active" => {
+            companion(app, None, "");
+            come_back(app);
+        }
+        Event::Stopped | Event::Ended { .. } => {
+            companion(app, None, "");
+            come_back(app);
+        }
+        Event::Confirm { .. } | Event::ConsentNeeded { .. } => come_back(app),
         _ => {}
     }
     if let Event::Ended { .. } = &event {
@@ -408,7 +417,36 @@ fn send_text(app: AppHandle, state: State, text: String) -> Result<(), String> {
     if state.session.lock().unwrap().is_none() {
         open_session(&app);
     }
+    step_aside(&app);
     send(&state, Command::Text(text))
+}
+
+/// In Drive, the panel gets out of the way before the screen is captured:
+/// left in front it is what the model sees and clicks (it once typed the
+/// request into the panel's own box). It comes back when the task ends.
+fn step_aside(app: &AppHandle) {
+    let drive = app.state::<Shared>().session.lock().unwrap().as_ref().is_some_and(|(_, m, _)| *m == Mode::Drive);
+    if !drive {
+        return;
+    }
+    if let Some(w) = app.get_webview_window("main")
+        && w.is_visible().unwrap_or(false)
+        && !w.is_minimized().unwrap_or(false)
+    {
+        let _ = w.minimize();
+        app.state::<Shared>().stepped_aside.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Let the minimize animation finish before the frame is taken.
+        std::thread::sleep(std::time::Duration::from_millis(350));
+    }
+}
+
+/// The task ended: bring the panel back if it stepped aside for it.
+fn come_back(app: &AppHandle) {
+    if app.state::<Shared>().stepped_aside.swap(false, std::sync::atomic::Ordering::SeqCst)
+        && let Some(w) = app.get_webview_window("main")
+    {
+        let _ = w.unminimize();
+    }
 }
 
 #[tauri::command]
@@ -487,6 +525,7 @@ fn push_to_talk(app: &AppHandle, down: bool) -> Result<(), String> {
         };
         drop(mic);
         let _ = app.emit_to("main", "talk", "sent");
+        step_aside(app);
         send(&shared, Command::AudioEnd(pointer()))?;
     }
     Ok(())
@@ -538,6 +577,13 @@ fn build_overlay(app: &AppHandle) -> tauri::Result<()> {
         .inner_size(size.width, size.height)
         .build()?;
     w.set_ignore_cursor_events(true)?;
+    // You see the companion; the model's screenshots do not.
+    #[cfg(windows)]
+    if let Ok(hwnd) = w.hwnd() {
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+        // SAFETY: hwnd is this app's own live window.
+        let _ = unsafe { SetWindowDisplayAffinity(windows::Win32::Foundation::HWND(hwnd.0), WDA_EXCLUDEFROMCAPTURE) };
+    }
     Ok(())
 }
 
