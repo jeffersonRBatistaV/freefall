@@ -236,6 +236,14 @@ fn track(app: &AppHandle, event: &Event) {
                 }
                 None
             }
+            // `done "summary"` and `say "..."` lines carry what the task found.
+            Event::Planned { line, .. } if line.starts_with("done ") || line.starts_with("say ") => {
+                if let Some(c) = cur.as_mut() {
+                    let (_, rest) = line.split_once(' ').unwrap_or_default();
+                    c.said = rest.trim().trim_matches('"').to_string();
+                }
+                None
+            }
             Event::Result { ok: false, error: Some(e), .. } => {
                 if let Some(c) = cur.as_mut() {
                     c.error = e.clone();
@@ -266,6 +274,13 @@ fn track(app: &AppHandle, event: &Event) {
 
 /// One session event: to the panel, and the companion's part to the overlay.
 fn forward(app: &AppHandle, event: Event) {
+    #[cfg(debug_assertions)]
+    if let Some(p) = std::env::var_os("FREEFALL_TEST_EVENTS") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            let _ = writeln!(f, "{}", serde_json::to_string(&event).unwrap_or_default());
+        }
+    }
     track(app, &event);
     match &event {
         Event::Planned { x: Some(x), y: Some(y), line, .. } => companion(app, Some((*x, *y)), line),
@@ -752,7 +767,26 @@ fn main() {
             if let Err(e) = register_shortcut(&handle, "", &shortcut) {
                 let _ = handle.emit_to("main", "notice", e);
             }
-            show_main(&handle);
+            // Development builds only: FREEFALL_TEST_INBOX names a file whose
+            // lines are sent as requests, with no window shown, so a test
+            // never takes the keyboard or the focus from whoever uses the PC.
+            #[cfg(debug_assertions)]
+            let testing = std::env::var_os("FREEFALL_TEST_INBOX");
+            #[cfg(not(debug_assertions))]
+            let testing: Option<std::ffi::OsString> = None;
+            if let Some(inbox) = testing {
+                let h = handle.clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let Ok(text) = std::fs::read_to_string(&inbox) else { continue };
+                    let _ = std::fs::remove_file(&inbox);
+                    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                        let _ = send_text(h.clone(), h.state::<Shared>(), line.to_string());
+                    }
+                });
+            } else {
+                show_main(&handle);
+            }
             // Clicks and keys in the panel answer Freefall; they do not take over.
             #[cfg(windows)]
             if let Some(Ok(hwnd)) = handle.get_webview_window("main").map(|w| w.hwnd()) {
