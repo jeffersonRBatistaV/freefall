@@ -107,6 +107,9 @@ $PsfThumbprints = @(
 $MsSigners = @{
   "2650247AC56048BC7928663C02733D25898A1D6E" = "Microsoft Windows Software Compatibility Publisher"  # embedded
   "AD714D3C4B2B794A95441375C954130E9109EF4C" = "Microsoft Windows"  # Windows system catalog
+  # Windows system catalog on newer builds (seen on 10.0.26300), issued by
+  # Microsoft Windows Production PCA 2026 under Microsoft Root CA 2010.
+  "667BBA1E1F478221AA65DE4F75187A751B03A453" = "Microsoft Windows"
 }
 $MsFiles = @("vcruntime140.dll", "vcruntime140_1.dll")
 $PeFilter = { $_.Extension -in @(".exe", ".dll", ".pyd") }
