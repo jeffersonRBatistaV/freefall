@@ -781,7 +781,11 @@ fn main() {
                     let Ok(text) = std::fs::read_to_string(&inbox) else { continue };
                     let _ = std::fs::remove_file(&inbox);
                     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                        let _ = send_text(h.clone(), h.state::<Shared>(), line.to_string());
+                        if line == "/stop" {
+                            let _ = send(&h.state::<Shared>(), Command::Stop);
+                        } else {
+                            let _ = send_text(h.clone(), h.state::<Shared>(), line.to_string());
+                        }
                     }
                 });
             } else {
