@@ -1,0 +1,222 @@
+//! What the Freefall window needs from this crate: start the bundled brain
+//! with the model the user picked, and open a session with the real
+//! Windows backends on a thread of its own.
+//!
+//! The model's key comes from the app (Windows Credential Manager) and is
+//! handed only to the brain process, in its environment: never written to a
+//! file or a log, as the Mac app does with the Keychain.
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::process::Command;
+use std::sync::mpsc::{self, Sender};
+
+use freefall_client_core::agent::{Command as AgentCommand, Event};
+use freefall_client_core::protocol::Mode;
+
+use crate::brain::{self, StartedBrain};
+
+/// The model setup the brain starts with (`freefall serve` flags).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ModelSetup {
+    /// Planner, `vendor:model`.
+    pub provider: String,
+    /// Decision model; empty: the offline heuristic (`local`).
+    pub decider: String,
+    /// Speech-to-text; empty: no push to talk.
+    pub stt: String,
+    /// ISO 639-1 code for speech-to-text, empty: detect.
+    pub stt_language: String,
+    /// Key environment variables for the brain (name, value).
+    pub keys: Vec<(String, String)>,
+}
+
+impl ModelSetup {
+    /// The `freefall serve` arguments after host and port. Hosted services
+    /// are named here, so `--only-named-hosted` lets them run.
+    pub fn args(&self) -> Vec<String> {
+        let mut a = Vec::new();
+        if !self.provider.trim().is_empty() {
+            a.extend(["--provider".into(), self.provider.trim().into()]);
+        }
+        let decider = if self.decider.trim().is_empty() {
+            "local"
+        } else {
+            self.decider.trim()
+        };
+        a.extend(["--decider".into(), decider.into()]);
+        if !self.stt.trim().is_empty() {
+            a.extend(["--stt".into(), self.stt.trim().into()]);
+        }
+        if !self.stt_language.trim().is_empty() {
+            a.extend(["--stt-language".into(), self.stt_language.trim().into()]);
+        }
+        a
+    }
+}
+
+/// The key variable each vendor's adapter reads.
+pub fn key_env(vendor: &str) -> Option<&'static str> {
+    Some(match vendor {
+        "openai" => "OPENAI_API_KEY",
+        "anthropic" => "ANTHROPIC_API_KEY",
+        "gemini" | "google" => "GEMINI_API_KEY",
+        "openrouter" => "OPENROUTER_API_KEY",
+        "deepseek" => "DEEPSEEK_API_KEY",
+        "groq" => "GROQ_API_KEY",
+        _ => return None,
+    })
+}
+
+/// The brain command for the window: the bundled brain's usual command plus
+/// the model setup and its keys, with no console window.
+pub fn brain_command(python: &Path, addr: SocketAddr, token: &str, setup: &ModelSetup) -> Command {
+    let mut cmd = brain::command(python, addr, token);
+    cmd.args(setup.args());
+    for (name, value) in &setup.keys {
+        cmd.env(name, value);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Start the brain for the window on `addr` and wait until it listens.
+pub fn start_brain(python: &Path, addr: SocketAddr, token: &str, setup: &ModelSetup) -> Result<StartedBrain, String> {
+    StartedBrain::start(brain_command(python, addr, token, setup), addr, brain::START_WAIT)
+}
+
+/// How a window session is opened.
+#[derive(Debug, Clone)]
+pub struct SessionSpec {
+    pub brain_url: String,
+    pub owner_token: Option<String>,
+    pub mode: Mode,
+    /// Private mode: the executable name of the one app shared and acted on.
+    pub private: Option<String>,
+    /// The user allowed Drive in the window (its own confirmation).
+    pub drive_allowed: bool,
+}
+
+/// Open a session on its own thread (COM, capture and hooks live there) and
+/// return where to send commands. Every [`Event`] goes to `emit`; the last
+/// is `Ended`, also when the session could not open.
+pub fn open_session(spec: SessionSpec, emit: Box<dyn FnMut(Event) + Send>) -> Sender<AgentCommand> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || session_thread(spec, rx, emit));
+    tx
+}
+
+#[cfg(windows)]
+fn session_thread(spec: SessionSpec, rx: mpsc::Receiver<AgentCommand>, mut emit: Box<dyn FnMut(Event) + Send>) {
+    use freefall_client_core::agent::{self, Setup};
+    use freefall_client_core::consent;
+    use freefall_client_core::privacy::CaptureScope;
+    use freefall_client_core::session::ClientConfig;
+
+    use crate::win;
+
+    let prepared = (|| -> Result<_, String> {
+        if spec.mode == Mode::Background && spec.private.is_none() {
+            return Err("Background acts on one app: pick the app first".into());
+        }
+        if spec.mode == Mode::Drive && !spec.drive_allowed {
+            return Err("Drive is off: allow it in Settings first".into());
+        }
+        win::init()?;
+        let target = spec.private.as_deref().map(win::find_target).transpose()?;
+        let backends = win::backends(target, spec.mode == Mode::Background)?;
+        let monitor = win::monitor::Monitor::start()?;
+        let mut cfg = ClientConfig::new(crate::CLIENT_NAME);
+        cfg.mode = spec.mode;
+        cfg.drive_consent = spec.mode == Mode::Drive && spec.drive_allowed;
+        cfg.owner_token = spec.owner_token.clone();
+        if let (Some(name), Some(binding)) = (&spec.private, target) {
+            let display = match backends.capture.displays().as_slice() {
+                [] => return Err("no display".into()),
+                [only] => only.id,
+                displays => {
+                    freefall_client_core::privacy::private_display(binding, displays, &backends.capture.windows())
+                        .ok_or_else(|| format!("no visible window of {name} on any display"))?
+                }
+            };
+            cfg.scope = CaptureScope::Private {
+                display,
+                binding,
+                name: name.clone(),
+            };
+        }
+        let setup = Setup {
+            brain_url: spec.brain_url.clone(),
+            cfg,
+            consent_path: consent::default_path(),
+        };
+        Ok((setup, backends, monitor))
+    })();
+    match prepared {
+        Ok((setup, backends, monitor)) => {
+            agent::run(setup, backends, Box::new(move || monitor.drain()), rx, emit);
+        }
+        Err(reason) => emit(Event::Ended { reason: Some(reason) }),
+    }
+}
+
+#[cfg(not(windows))]
+fn session_thread(_: SessionSpec, _: mpsc::Receiver<AgentCommand>, mut emit: Box<dyn FnMut(Event) + Send>) {
+    emit(Event::Ended {
+        reason: Some("the Freefall window runs on Windows only".into()),
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosted_services_are_named_and_the_decider_defaults_to_local() {
+        let s = ModelSetup {
+            provider: "anthropic:claude-haiku-5-5".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            s.args(),
+            ["--provider", "anthropic:claude-haiku-5-5", "--decider", "local"]
+        );
+        let s = ModelSetup {
+            provider: "openai:gpt-6-luna".into(),
+            decider: "openai:gpt-6-luna".into(),
+            stt: "openai:gpt-4o-mini-transcribe".into(),
+            stt_language: "es".into(),
+            keys: vec![("OPENAI_API_KEY".into(), "sk-test".into())],
+        };
+        let args = s.args();
+        assert!(args.windows(2).any(|w| w == ["--stt", "openai:gpt-4o-mini-transcribe"]));
+        assert!(args.windows(2).any(|w| w == ["--stt-language", "es"]));
+        assert!(
+            !args.iter().any(|a| a.contains("sk-test")),
+            "keys never go on the command line"
+        );
+    }
+
+    #[test]
+    fn keys_go_in_the_brains_environment_only() {
+        let s = ModelSetup {
+            provider: "openai:gpt-6-luna".into(),
+            keys: vec![("OPENAI_API_KEY".into(), "sk-test".into())],
+            ..Default::default()
+        };
+        let cmd = brain_command(Path::new("python.exe"), "127.0.0.1:8765".parse().unwrap(), "t", &s);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(
+            envs.iter()
+                .any(|(k, v)| *k == "OPENAI_API_KEY" && v.is_some_and(|v| v == "sk-test"))
+        );
+        assert!(!cmd.get_args().any(|a| a.to_string_lossy().contains("sk-test")));
+        assert_eq!(key_env("openai"), Some("OPENAI_API_KEY"));
+        assert_eq!(key_env("nope"), None);
+    }
+}
