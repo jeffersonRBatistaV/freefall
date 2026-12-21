@@ -54,3 +54,35 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         probe: Box::new(probe::WinProbe),
     })
 }
+
+/// The apps the window can bind Private and Background mode to: one entry
+/// per executable with a visible, titled top-level window on this desktop,
+/// as (name for `--private`, a window title). The names `--private` refuses
+/// (Windows Terminal, the Store app frame host) are left out.
+pub fn visible_apps() -> Vec<(String, String)> {
+    let own = std::process::id();
+    let mut apps: Vec<(String, String)> = Vec::new();
+    for w in probe::raw_windows() {
+        if !w.visible || w.cloaked || w.iconic || w.tool || w.pid == own {
+            continue;
+        }
+        let title = probe::title(w.hwnd);
+        if title.trim().is_empty() {
+            continue;
+        }
+        let Some(path) = probe::image_path(w.pid) else { continue };
+        let Some(stem) = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        if ["WindowsTerminal", "ApplicationFrameHost", "explorer", "TextInputHost", "freefall-app"]
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(&stem))
+        {
+            continue;
+        }
+        if !apps.iter().any(|(n, _)| n.eq_ignore_ascii_case(&stem)) {
+            apps.push((stem, title));
+        }
+    }
+    apps
+}
