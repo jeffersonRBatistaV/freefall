@@ -149,6 +149,10 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
+    /// Confirmations waiting for the user ([`ConfirmPolicy::Ask`] only).
+    pub pending_confirms: Vec<ConfirmRequest>,
+    /// Sequence number of the next push-to-talk audio chunk.
+    audio_seq: u32,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
 }
@@ -179,6 +183,8 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            pending_confirms: Vec::new(),
+            audio_seq: 0,
             refusals: Vec::new(),
         }
     }
@@ -287,6 +293,53 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// The user's answer to a confirmation the session kept for them
+    /// ([`ConfirmPolicy::Ask`]). After Esc twice every answer is a no.
+    /// Err when no such confirmation is waiting (already answered).
+    pub fn reply_confirm(&mut self, confirm_id: &str, approved: bool) -> Result<(), String> {
+        let Some(i) = self.pending_confirms.iter().position(|r| r.confirm_id == confirm_id) else {
+            return Err(format!("no confirmation {confirm_id} is waiting"));
+        };
+        let r = self.pending_confirms.remove(i);
+        let approved = approved && !self.stopped;
+        self.log.push(format!("confirm {approved:?}: {}", r.summary));
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: r.confirm_id,
+                approved,
+            },
+        )
+    }
+
+    /// One chunk of push-to-talk audio: PCM16, 24 kHz, mono, little endian.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if self.stopped {
+            return Ok(());
+        }
+        self.audio_seq = self.audio_seq.wrapping_add(1);
+        let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
+        self.t.send_binary(frame)
+    }
+
+    /// Push to talk released: the brain transcribes what it got. `pointer`
+    /// is where the user points, in global screen pixels, so a spoken
+    /// "click" lands there.
+    pub fn end_audio(&mut self, pointer: Option<(f64, f64)>) -> Result<(), String> {
+        let data = match pointer {
+            Some((x, y)) => json!({ "pointer": { "x": x.round(), "y": y.round() } }),
+            None => json!({}),
+        };
+        self.send(ev::INPUT_AUDIO_END, &data)
+    }
+
+    /// Clear a stop from Esc twice so the next request can run, as the Mac
+    /// app does when the user asks again. Nothing held survives a stop.
+    pub fn resume(&mut self) {
+        self.stopped = false;
+        self.arbiter.kill.reset();
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -425,6 +478,12 @@ impl<T: Transport> Client<T> {
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
+            }
+            BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
+                // The UI shows it and answers with reply_confirm; the brain's
+                // own countdown denies it if no one does.
+                self.log.push(format!("confirm asked: {}", r.summary));
+                self.pending_confirms.push(r.clone());
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
@@ -735,6 +794,20 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
+        self.nack_all(scope)?;
+        Ok(d)
+    }
+
+    /// The Stop button: the same as Esc twice (nothing in flight runs,
+    /// everything held is let go, the session stays stopped until
+    /// [`Client::resume`]).
+    pub fn stop_all(&mut self) -> Result<(), String> {
+        self.stopped = true;
+        self.arbiter.kill.trigger("stopped from the Freefall window");
+        self.nack_all(NackScope::Escape)
+    }
+
+    fn nack_all(&mut self, scope: NackScope) -> Result<(), String> {
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
@@ -752,8 +825,7 @@ impl<T: Transport> Client<T> {
             released,
         };
         self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()?;
-        Ok(d)
+        self.send_results()
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the

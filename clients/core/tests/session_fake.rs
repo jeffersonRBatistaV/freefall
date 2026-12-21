@@ -1042,3 +1042,70 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
 }
+
+#[test]
+fn a_ui_client_keeps_confirmations_for_the_user_and_answers_once() {
+    let (mut c, mut brain, _) = session(Mode::Background, true);
+    c.cfg.confirm = ConfirmPolicy::Ask;
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert!(brain.idle(), "nothing is answered before the user decides");
+    assert_eq!(c.pending_confirms.len(), 1);
+    assert_eq!(c.pending_confirms[0].summary, "press return (send)");
+    c.reply_confirm("k1", true).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": true})
+    );
+    assert!(c.pending_confirms.is_empty());
+    assert!(c.reply_confirm("k1", true).is_err(), "answered once");
+
+    // After a stop every answer is a no, whatever the user clicks.
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k2", "summary": "delete file", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    c.stop_all().unwrap();
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+    while !brain.idle() {}
+    c.reply_confirm("k2", true).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k2", "approved": false})
+    );
+}
+
+#[test]
+fn stop_all_stops_like_esc_twice_until_resume() {
+    let (mut c, mut brain, _) = session(Mode::Background, true);
+    c.stop_all().unwrap();
+    assert!(c.stopped());
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+    c.resume();
+    assert!(!c.stopped());
+}
+
+#[test]
+fn push_to_talk_sends_audio_frames_then_the_end_with_the_pointer() {
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    c.send_audio(&[0u8, 0, 1, 0]).unwrap();
+    c.send_audio(&[2u8, 0]).unwrap();
+    let first = brain.expect("media");
+    let second = brain.expect("media");
+    assert_eq!(first["kind"], json!(2), "audio_in");
+    assert_eq!((first["seq"].as_u64(), second["seq"].as_u64()), (Some(1), Some(2)));
+    c.end_audio(Some((10.4, 20.6))).unwrap();
+    assert_eq!(
+        brain.expect("input.audio.end"),
+        json!({"pointer": {"x": 10.0, "y": 21.0}})
+    );
+    c.stop_all().unwrap();
+    brain.expect("computer.input.nack");
+    while !brain.idle() {}
+    c.send_audio(&[1u8, 0]).unwrap();
+    assert!(brain.idle(), "a stopped session sends no audio");
+}

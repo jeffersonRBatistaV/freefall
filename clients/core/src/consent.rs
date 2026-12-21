@@ -137,6 +137,38 @@ impl Gate {
     }
 }
 
+/// What Drive does, said before the user allows it.
+pub const DRIVE_QUESTION: &str = "Drive mode moves your real mouse and types on your real keyboard, in any app \
+     in front, while this run lasts. Freefall still asks before it sends, deletes, pays or enters a password. \
+     Touching the mouse or keyboard pauses it; Esc twice stops everything. \
+     Type drive and press Enter to allow it for this run, or press Enter to stop: ";
+
+/// The word the user types to allow Drive: a bare Enter or "y" is not enough.
+pub const DRIVE_WORD: &str = "drive";
+
+impl Gate {
+    /// Drive's own yes, asked on every run before the session starts (the
+    /// brain is told `drive_consent` in `session.create`). `--yes` does not
+    /// cover it; `allow_drive` (`--allow-drive`) is the explicit opt-in for
+    /// a run no one can answer.
+    pub fn check_drive(&mut self, allow_drive: bool, output: &mut dyn FnMut(String)) -> Result<(), String> {
+        if allow_drive {
+            output("drive: allowed with --allow-drive".into());
+            return Ok(());
+        }
+        match (self.ask)(DRIVE_QUESTION) {
+            Some(a) if a.trim().eq_ignore_ascii_case(DRIVE_WORD) => {
+                output("drive: allowed for this run".into());
+                Ok(())
+            }
+            Some(_) => Err("drive not allowed: you did not type drive".into()),
+            None => Err("drive not allowed: no one could answer (no terminal). \
+                 Run it in a terminal, or add --allow-drive"
+                .into()),
+        }
+    }
+}
+
 fn output_sharing(sharing: &Option<String>, output: &mut dyn FnMut(String)) {
     if let Some(line) = sharing {
         output(line.clone());
@@ -326,5 +358,31 @@ mod tests {
             ["consent: accepted for OpenAI", "Freefall is sharing your full screen"]
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn drive_needs_the_typed_word_not_a_bare_yes() {
+        let answers = |a: Option<&'static str>| {
+            let mut g = Gate::new(None, true, Box::new(move |_| a.map(String::from)));
+            let mut lines = Vec::new();
+            let r = g.check_drive(false, &mut |l| lines.push(l));
+            (r, lines)
+        };
+        assert!(answers(Some("drive\n")).0.is_ok());
+        assert!(answers(Some(" DRIVE ")).0.is_ok());
+        for no in ["", "\n", "y", "yes", "n"] {
+            assert!(answers(Some(no)).0.is_err(), "{no:?} must not allow drive");
+        }
+        let (r, _) = answers(None);
+        assert!(
+            r.unwrap_err().contains("--allow-drive"),
+            "no terminal says how to opt in"
+        );
+        // --yes (the gate's own `yes`) never covers drive; --allow-drive does, without asking.
+        let mut asked = false;
+        let mut g = Gate::new(None, true, Box::new(|_| None));
+        assert!(g.check_drive(false, &mut |_| {}).is_err());
+        let mut g = Gate::new(None, false, Box::new(|_| panic!("--allow-drive asks nothing")));
+        assert!(g.check_drive(true, &mut |_| asked = true).is_ok());
+        assert!(asked, "the run says drive was allowed");
     }
 }

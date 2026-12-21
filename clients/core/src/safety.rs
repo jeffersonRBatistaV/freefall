@@ -126,12 +126,16 @@ impl InputArbiter {
     }
 }
 
-/// What a client without UI answers to `confirm.request`.
+/// What the client answers to `confirm.request`: a client without UI denies
+/// (or approves, in tests); a client with UI asks the user and replies with
+/// [`crate::session::Client::reply_confirm`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// Keep the request in `Client::pending_confirms` until the user answers.
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

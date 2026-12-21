@@ -33,6 +33,9 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// `--allow-drive`: Drive without asking (a run no one can answer).
+    /// Drive is otherwise allowed only by typing `drive` when asked.
+    pub allow_drive: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -44,6 +47,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
+        allow_drive: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -56,20 +60,15 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
+            "--allow-drive" => a.allow_drive = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    // Drive asks for its own yes before the session starts
+    // (consent::Gate::check_drive), or takes --allow-drive.
+    if a.allow_drive && a.mode != Mode::Drive {
+        return Err("--allow-drive goes with --mode drive".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
@@ -82,7 +81,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--yes] [--allow-drive]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -210,6 +209,19 @@ pub fn run_with_output(
         return Err(TASK_TIMEOUT.into());
     }
     let mut cfg = ClientConfig::new(client_name);
+    if a.mode == Mode::Drive {
+        // A real run asks before the session starts: session.create tells the
+        // brain whether Drive was allowed. Fake runs touch nothing.
+        // A connection check (no --text) runs nothing and asks nothing.
+        cfg.drive_consent = match &mut hooks.consent {
+            Some(gate) if a.text.is_some() => {
+                gate.check_drive(a.allow_drive, &mut output)?;
+                true
+            }
+            Some(_) => false,
+            None => true,
+        };
+    }
     // A brain this launch started proves its token before anything is sent
     // (Session::start fails otherwise); any other brain is named unverified.
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
@@ -751,14 +763,24 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_is_the_default_and_drive_is_refused() {
+    fn dry_run_is_the_default_and_drive_asks_for_its_own_yes() {
         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
         assert_eq!(
             (a.mode, a.fake, a.brain.as_str()),
             (Mode::DryRun, true, DEFAULT_BRAIN_URL)
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
-        assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        let drive = parse_args(&s(&["--mode", "drive"])).unwrap();
+        assert_eq!((drive.mode, drive.allow_drive), (Mode::Drive, false));
+        assert!(
+            parse_args(&s(&["--mode", "drive", "--allow-drive"]))
+                .unwrap()
+                .allow_drive
+        );
+        assert!(
+            parse_args(&s(&["--allow-drive"])).is_err(),
+            "--allow-drive only goes with drive"
+        );
         assert!(
             parse_args(&s(&["--mode", "background"]))
                 .unwrap_err()
