@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Freefall</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="bar">
+    <div class="brand">
+      <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="56" fill="#1d4ed8"/><path d="M128 52 L176 140 L140 132 L128 204 L116 132 L80 140 Z" fill="#fff"/></svg>
+      Freefall
+    </div>
+    <div class="status" id="status" role="status"><span class="dot" id="dot"></span><span id="status-text"></span></div>
+    <button class="icon-btn" id="open-settings" data-i18n-title="settings" title="Settings">
+      <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7Zm7.43-2.53a7.8 7.8 0 0 0 0-1.94l2.03-1.58-1.92-3.32-2.39.96a7.4 7.4 0 0 0-1.680-.97L15.1 3.5h-3.84l-.36 2.62c-.6.25-1.17.57-1.68.97l-2.39-.96-1.92 3.32 2.03 1.58a7.8 7.8 0 0 0 0 1.94l-2.03 1.58 1.92 3.32 2.39-.96c.51.4 1.08.72 1.68.97l.36 2.62h3.84l.36-2.620c.6-.25 1.17-.57 1.68-.97l2.39.96 1.92-3.32-2.03-1.58Z"/></svg>
+    </button>
+  </header>
+
+  <!-- the main view -->
+  <section id="main-view" class="app hidden" style="min-height:0">
+    <div class="modes" role="group" data-i18n-aria="mode" aria-label="Mode">
+      <button data-mode="dry-run" data-i18n="dryrun">Dry-run</button>
+      <button data-mode="background" data-i18n="background">Background</button>
+      <button data-mode="drive" data-i18n="drive">Drive</button>
+      <button data-mode="guide" data-i18n="guide">Guide</button>
+    </div>
+    <p class="mode-note" id="mode-note"></p>
+    <div class="target">
+      <label for="app-pick" data-i18n="app">App</label>
+      <select id="app-pick"></select>
+      <button class="icon-btn" id="refresh-apps" data-i18n-title="refreshApps" title="Refresh">
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.74 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35Z"/></svg>
+      </button>
+    </div>
+
+    <div class="feed" id="feed" aria-live="polite">
+      <div class="empty" id="empty">
+        <strong data-i18n="emptyTitle">What should Freefall do?</strong>
+        <span data-i18n="emptyBody">Type it below, or hold the talk shortcut and say it.</span>
+      </div>
+    </div>
+
+    <form class="composer" id="composer">
+      <textarea id="text" rows="1" data-i18n-placeholder="placeholder" data-i18n-aria="placeholder" aria-label="Ask Freefall to do something" placeholder="Ask Freefall to do something"></textarea>
+      <button type="submit" class="btn primary send" id="send" data-i18n="send">Send</button>
+      <button type="button" class="talk" id="talk" data-i18n-title="holdToTalk" title="Hold to talk">
+        <svg viewBox="0 0 256 256" aria-hidden="true"><path d="M128 40 L188 150 L142 140 L128 220 L114 140 L68 150 Z"/></svg>
+      </button>
+      <button type="button" class="btn stop" id="stop" data-i18n="stop">Stop</button>
+    </form>
+    <div class="hint" id="hint"></div>
+  </section>
+
+  <!-- onboarding and settings share one sheet -->
+  <section id="sheet-view" class="sheet hidden">
+    <div id="sheet"></div>
+  </section>
+
+</div>
+<div class="notice hidden" id="notice" role="alert"></div>
+<script src="i18n.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

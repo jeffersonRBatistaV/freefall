@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Freefall companion</title>
+  <style>
+    /* A transparent, click-through window over the screen: only the
+       companion paints. It moves when the agent is about to act. */
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+    #c {
+      position: absolute;
+      left: 0;
+      top: 0;
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      opacity: 0;
+      transform: translate(-100px, -100px);
+      transition: transform .35s cubic-bezier(.2, .8, .2, 1), opacity .2s;
+      pointer-events: none;
+      will-change: transform;
+    }
+    #c.on { opacity: 1; }
+    /* The tip of the arrow sits on the point. */
+    #c svg { width: 34px; height: 34px; margin: -2px 0 0 -17px; filter: drop-shadow(0 2px 4px rgba(20, 33, 61, .45)); }
+    #line {
+      margin-top: 20px;
+      max-width: 320px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: #1d4ed8;
+      color: #fff;
+      font: 12px "Cascadia Mono", Consolas, monospace;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    @media (prefers-reduced-motion: reduce) { #c { transition: opacity .2s; } }
+  </style>
+</head>
+<body>
+  <div id="c" aria-hidden="true">
+    <svg viewBox="0 0 256 256"><path d="M128 20 L196 150 L144 140 L128 236 L112 140 L60 150 Z" fill="#1d4ed8" stroke="#fff" stroke-width="14" stroke-linejoin="round" transform="rotate(-30 128 20)"/></svg>
+    <div id="line"></div>
+  </div>
+  <script src="overlay.js"></script>
+</body>
+</html>

@@ -1,0 +1,288 @@
+/* Freefall for Windows: a tray panel that should feel like it belongs on
+   Windows 11. Segoe UI Variable is the system face; Cascadia Mono only for
+   the command lines the agent plans (they are code). One loud element: the
+   talk button, shaped like the Freefall arrow. */
+
+:root {
+  --ink: #14213d;
+  --ink-soft: #4a5876;
+  --paper: #f5f7fb;
+  --panel: #ffffff;
+  --line: #d9dfea;
+  --blue: #1d4ed8;
+  --blue-soft: #e3ebff;
+  --amber: #b45309;
+  --amber-soft: #fff4e0;
+  --red: #c62828;
+  --green: #1b7f4b;
+  --radius-s: 6px;
+  --radius-m: 10px;
+  --body: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", Consolas, monospace;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #e8edf7;
+    --ink-soft: #9aa8c4;
+    --paper: #101a33;
+    --panel: #17233f;
+    --line: #2a3a5e;
+    --blue: #6f97ff;
+    --blue-soft: #1d2f5c;
+    --amber: #f2a33a;
+    --amber-soft: #3a2a12;
+    --red: #ff6b6b;
+    --green: #4fd18b;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--paper);
+  color: var(--ink);
+  font: 14px/1.45 var(--body);
+}
+
+button, input, select, textarea { font: inherit; color: inherit; }
+
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+.hidden { display: none !important; }
+
+.app { display: flex; flex-direction: column; height: 100%; }
+
+/* ---- top bar: where the brain stands and what Freefall may do ---- */
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.brand { display: flex; align-items: center; gap: 8px; font: 600 16px var(--display); }
+.brand svg { width: 22px; height: 22px; }
+
+.status {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  max-width: 55%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-soft); flex: none; }
+.dot.ready { background: var(--green); }
+.dot.starting { background: var(--amber); }
+.dot.error { background: var(--red); }
+
+.icon-btn {
+  border: 0;
+  background: none;
+  padding: 6px;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+  color: var(--ink-soft);
+}
+.icon-btn:hover { background: var(--blue-soft); color: var(--ink); }
+
+.modes {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  margin: 10px 14px 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  overflow: hidden;
+  background: var(--panel);
+}
+.modes button {
+  border: 0;
+  background: none;
+  padding: 7px 4px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.modes button + button { border-left: 1px solid var(--line); }
+.modes button[aria-pressed="true"] { background: var(--blue); color: #fff; font-weight: 600; }
+.modes button:disabled { opacity: .45; cursor: not-allowed; }
+
+.mode-note { margin: 6px 16px 0; font-size: 12.5px; color: var(--ink-soft); }
+
+.target {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 14px 0;
+  font-size: 13px;
+}
+.target select { flex: 1; min-width: 0; padding: 5px 8px; border-radius: var(--radius-s); border: 1px solid var(--line); background: var(--panel); }
+
+/* ---- the feed: what the agent planned and did, in order ---- */
+
+.feed {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.empty { margin: auto; text-align: center; color: var(--ink-soft); max-width: 30ch; }
+.empty strong { display: block; color: var(--ink); font: 600 17px var(--display); margin-bottom: 4px; }
+
+.request { align-self: flex-end; max-width: 85%; background: var(--blue); color: #fff; padding: 7px 11px; border-radius: 14px 14px 4px 14px; }
+.reply { max-width: 92%; background: var(--panel); border: 1px solid var(--line); padding: 8px 11px; border-radius: 14px 14px 14px 4px; }
+.label { font-size: 12.5px; color: var(--ink-soft); }
+.error { color: var(--red); font-size: 13px; }
+
+.steps { list-style: none; margin: 0; padding: 0; counter-reset: step; }
+.steps li {
+  counter-increment: step;
+  display: grid;
+  grid-template-columns: 22px 1fr auto;
+  gap: 8px;
+  align-items: baseline;
+  padding: 3px 0;
+}
+.steps li::before { content: counter(step); color: var(--ink-soft); font-size: 12px; text-align: right; }
+.steps code { font: 12.5px var(--mono); word-break: break-word; }
+.steps .ok { color: var(--green); }
+.steps .fail { color: var(--red); font-size: 12px; }
+
+/* confirmations and consent ask for attention: amber, nothing else is */
+.ask {
+  border: 1px solid var(--amber);
+  background: var(--amber-soft);
+  border-radius: var(--radius-m);
+  padding: 10px 12px;
+}
+.ask p { margin: 0 0 8px; }
+.ask .row { display: flex; gap: 8px; justify-content: flex-end; }
+
+.btn {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  padding: 6px 14px;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+.btn:hover { border-color: var(--blue); }
+.btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+.btn.danger { color: var(--red); border-color: var(--red); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+
+/* ---- composer ---- */
+
+.composer {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 10px 14px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.composer textarea {
+  flex: 1;
+  resize: none;
+  min-height: 40px;
+  max-height: 120px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--paper);
+}
+
+/* The talk button: the Freefall arrow, filling while it listens. */
+.talk {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  flex: none;
+  border: 0;
+  border-radius: 14px;
+  background: var(--blue-soft);
+  cursor: pointer;
+  overflow: hidden;
+}
+.talk svg { position: relative; width: 30px; height: 30px; z-index: 1; }
+.talk svg path { fill: var(--blue); transition: fill .15s; }
+.talk::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 0 0;
+  background: var(--blue);
+  transition: inset .25s ease-out;
+}
+.talk.listening::after { inset: 0; }
+.talk.listening svg path { fill: #fff; }
+.talk:disabled { opacity: .45; cursor: not-allowed; }
+
+.stop { color: var(--red); border-color: var(--red); height: 40px; }
+.send { height: 40px; }
+
+.hint { padding: 0 16px 10px; background: var(--panel); font-size: 12px; color: var(--ink-soft); }
+kbd { font: 11.5px var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; }
+
+/* ---- settings and onboarding ---- */
+
+.sheet { flex: 1; overflow-y: auto; padding: 16px 18px 24px; }
+.sheet h1 { font: 600 22px/1.2 var(--display); margin: 4px 0 6px; }
+.sheet h2 { font: 600 15px var(--display); margin: 22px 0 6px; }
+.sheet p { margin: 0 0 10px; color: var(--ink-soft); max-width: 60ch; }
+.field { display: grid; gap: 4px; margin: 10px 0; }
+.field > span { font-size: 13px; font-weight: 600; }
+.field small { color: var(--ink-soft); font-size: 12px; }
+.field input[type="text"], .field input[type="password"], .field select {
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--panel);
+}
+.check { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0; }
+.check small { display: block; color: var(--ink-soft); }
+.saved { color: var(--green); font-size: 12px; }
+.providers { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.providers button {
+  text-align: left;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: var(--radius-m);
+  padding: 10px;
+  cursor: pointer;
+}
+.providers button[aria-pressed="true"] { border-color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue); }
+.providers small { display: block; color: var(--ink-soft); font-size: 12px; }
+.steps-nav { display: flex; justify-content: space-between; margin-top: 22px; }
+.progress { font-size: 12.5px; color: var(--ink-soft); }
+.drive-box { border-left: 3px solid var(--red); padding: 4px 0 4px 10px; }
+details summary { cursor: pointer; color: var(--ink-soft); font-size: 13px; margin-top: 14px; }
+
+.notice {
+  position: fixed;
+  left: 14px;
+  right: 14px;
+  bottom: 90px;
+  background: var(--ink);
+  color: var(--paper);
+  padding: 9px 12px;
+  border-radius: var(--radius-m);
+  font-size: 13px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}

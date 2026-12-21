@@ -1,0 +1,130 @@
+//! The window's settings, in `%APPDATA%\Freefall\settings.json`. No key is
+//! ever stored here (Credential Manager holds them, see `creds`).
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    /// Onboarding finished (model picked, what is sent accepted).
+    pub onboarded: bool,
+    /// Planner, `vendor:model`.
+    pub provider: String,
+    /// Decision model; empty: the offline heuristic.
+    pub decider: String,
+    /// Speech-to-text; empty: push to talk is off.
+    pub stt: String,
+    /// ISO 639-1 code, empty: detect.
+    pub stt_language: String,
+    /// The mode a new session starts in: dry-run, background, drive, guide.
+    pub mode: String,
+    /// The app Private and Background mode bind to (executable name).
+    pub private_app: String,
+    /// Share only `private_app`, in every mode.
+    pub private_only: bool,
+    /// Drive was allowed by typing "drive" in Settings.
+    pub drive_allowed: bool,
+    /// Read replies aloud with a Windows voice.
+    pub speak_replies: bool,
+    /// Push-to-talk shortcut, Tauri's accelerator syntax.
+    pub shortcut: String,
+    /// Show the companion where the agent is about to act.
+    pub companion: bool,
+    /// UI language: "auto", "en" or "es".
+    pub language: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            onboarded: false,
+            provider: "openai:gpt-6-luna".into(),
+            decider: "openai:gpt-6-luna".into(),
+            stt: "openai:gpt-4o-mini-transcribe".into(),
+            stt_language: String::new(),
+            mode: "dry-run".into(),
+            private_app: String::new(),
+            private_only: false,
+            drive_allowed: false,
+            speak_replies: false,
+            shortcut: "Control+Space".into(),
+            companion: true,
+            language: "auto".into(),
+        }
+    }
+}
+
+pub fn dir() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA").filter(|v| !v.is_empty())?;
+    Some(PathBuf::from(base).join("Freefall"))
+}
+
+fn path() -> Option<PathBuf> {
+    Some(dir()?.join("settings.json"))
+}
+
+pub fn load() -> Settings {
+    path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+pub fn save(s: &Settings) -> Result<(), String> {
+    let p = path().ok_or("no APPDATA folder")?;
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+    }
+    let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    std::fs::write(&p, text).map_err(|e| format!("cannot save {}: {e}", p.display()))
+}
+
+/// The key variables the chosen services need, without duplicates.
+pub fn needed_keys(s: &Settings) -> Vec<&'static str> {
+    let mut keys = Vec::new();
+    for spec in [&s.provider, &s.decider, &s.stt] {
+        let vendor = spec.split(':').next().unwrap_or_default();
+        if let Some(k) = freefall_windows::app::key_env(vendor)
+            && !keys.contains(&k)
+        {
+            keys.push(k);
+        }
+    }
+    keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_follow_the_vendors_once_each() {
+        let s = Settings::default();
+        assert_eq!(needed_keys(&s), ["OPENAI_API_KEY"]);
+        let s = Settings {
+            provider: "anthropic:claude-haiku-5-5".into(),
+            decider: String::new(),
+            stt: "gemini:gemini-3.1-flash-lite".into(),
+            ..Settings::default()
+        };
+        assert_eq!(needed_keys(&s), ["ANTHROPIC_API_KEY", "GEMINI_API_KEY"]);
+        let local = Settings {
+            provider: "ollama:qwen3-vl".into(),
+            decider: "local".into(),
+            stt: "whisper-local".into(),
+            ..Settings::default()
+        };
+        assert!(needed_keys(&local).is_empty());
+    }
+
+    #[test]
+    fn old_files_keep_defaults_for_new_fields() {
+        let s: Settings = serde_json::from_str(r#"{"onboarded": true, "provider": "x:y"}"#).unwrap();
+        assert!(s.onboarded);
+        assert_eq!(s.provider, "x:y");
+        assert_eq!(s.shortcut, "Control+Space");
+        assert!(!s.drive_allowed, "Drive stays off unless allowed");
+    }
+}

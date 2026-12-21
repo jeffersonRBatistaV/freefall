@@ -1,0 +1,584 @@
+//! Freefall for Windows: the window.
+//!
+//! A tray app with a panel: type a request or hold the push-to-talk
+//! shortcut (Ctrl+Space by default) and speak, pick a mode (Dry-run,
+//! Background, Drive, Guide), follow what the agent plans and does, answer
+//! its confirmations, Stop. A transparent overlay shows the companion where
+//! the agent is about to act. Onboarding picks the model and its key (kept
+//! in Credential Manager) and says what is sent and to whom.
+//!
+//! The app starts the bundled brain with the picked model and stops it when
+//! it quits. Sessions use the Windows client's real backends through
+//! `freefall_windows::app`.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod creds;
+mod settings;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::mpsc::Sender;
+
+use freefall_client_core::agent::{Command, Event};
+use freefall_client_core::owner::{self, Place};
+use freefall_client_core::protocol::{DEFAULT_BRAIN_URL, Mode};
+use freefall_windows::app::{self as winapp, ModelSetup, SessionSpec};
+use freefall_windows::brain::{self, StartedBrain};
+use serde::Serialize;
+use settings::Settings;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+/// The brain this app started.
+struct RunningBrain {
+    /// Dropping it stops the brain.
+    _process: StartedBrain,
+    url: String,
+    token: String,
+}
+
+#[derive(Default)]
+struct Shared {
+    settings: Mutex<Settings>,
+    brain: Mutex<Option<RunningBrain>>,
+    /// The open session, with the mode and app it was opened for.
+    session: Mutex<Option<(Sender<Command>, Mode, Option<String>)>>,
+    #[cfg(windows)]
+    mic: Mutex<Option<freefall_windows::win::mic::Mic>>,
+    /// A session is being opened or replaced (one at a time).
+    opening: Mutex<()>,
+}
+
+type State<'a> = tauri::State<'a, Shared>;
+
+/// What the window shows about the brain.
+#[derive(Clone, Serialize)]
+struct BrainStatus {
+    state: &'static str,
+    message: String,
+}
+
+fn status(app: &AppHandle, state: &'static str, message: impl Into<String>) {
+    let _ = app.emit(
+        "brain",
+        BrainStatus {
+            state,
+            message: message.into(),
+        },
+    );
+}
+
+/// The brain's Python: the install's bundled one (`<install>\brain\python`,
+/// next to `bin\`), else FREEFALL_PYTHON (a source checkout).
+fn python() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if let Some(p) = brain::bundled_python(&exe) {
+        return Ok(p);
+    }
+    // The app may sit next to freefall-windows.exe in bin\, or one level up.
+    if let Some(p) = exe.parent().map(|d| d.join("bin").join("x.exe")).and_then(|p| brain::bundled_python(&p)) {
+        return Ok(p);
+    }
+    std::env::var_os("FREEFALL_PYTHON")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .ok_or_else(|| {
+            "the bundled brain is missing: reinstall Freefall (or set FREEFALL_PYTHON to a Python with the brain \
+             installed)"
+                .to_string()
+        })
+}
+
+fn model_setup(s: &Settings) -> ModelSetup {
+    let keys = settings::needed_keys(s)
+        .into_iter()
+        .filter_map(|name| creds::load(name).map(|v| (name.to_string(), v)))
+        .collect();
+    ModelSetup {
+        provider: s.provider.clone(),
+        decider: s.decider.clone(),
+        stt: s.stt.clone(),
+        stt_language: s.stt_language.clone(),
+        keys,
+    }
+}
+
+/// Stop the session and the brain, start the brain with the current
+/// settings, then open a session. On a thread: the brain may take a while.
+fn restart(app: AppHandle) {
+    std::thread::spawn(move || {
+        let shared = app.state::<Shared>();
+        close_session(&shared);
+        shared.brain.lock().unwrap().take();
+        status(&app, "starting", "Starting the brain…");
+        let setup = model_setup(&shared.settings.lock().unwrap());
+        let started = (|| -> Result<RunningBrain, String> {
+            let python = python()?;
+            let asked = freefall_client_core::transport::loopback_addr(DEFAULT_BRAIN_URL)?;
+            let addr = match owner::place(asked, &|a| owner::listener(a, std::time::Duration::from_secs(1)))? {
+                Place::Start { addr, .. } => addr,
+                Place::Use(a) => {
+                    return Err(format!(
+                        "another Freefall brain is already running at {a}. Close the other Freefall (or the \
+                         \"Freefall brain\" window) and try again."
+                    ));
+                }
+            };
+            let token = owner::random_hex()?;
+            let process = winapp::start_brain(&python, addr, &token, &setup)?;
+            Ok(RunningBrain {
+                _process: process,
+                url: owner::url(addr),
+                token,
+            })
+        })();
+        match started {
+            Ok(b) => {
+                *shared.brain.lock().unwrap() = Some(b);
+                status(&app, "ready", "The brain is running");
+                open_session(&app);
+            }
+            Err(e) => status(&app, "error", e),
+        }
+    });
+}
+
+fn close_session(shared: &Shared) {
+    #[cfg(windows)]
+    shared.mic.lock().unwrap().take();
+    if let Some((tx, ..)) = shared.session.lock().unwrap().take() {
+        let _ = tx.send(Command::Quit);
+    }
+}
+
+fn parse_mode(s: &str) -> Mode {
+    Mode::parse(s).unwrap_or(Mode::DryRun)
+}
+
+/// Open a session for the mode and app in the settings (closing the old one).
+fn open_session(app: &AppHandle) {
+    let shared = app.state::<Shared>();
+    let _one = shared.opening.lock().unwrap();
+    close_session(&shared);
+    let (url, token) = match shared.brain.lock().unwrap().as_ref() {
+        Some(b) => (b.url.clone(), b.token.clone()),
+        None => return,
+    };
+    let s = shared.settings.lock().unwrap().clone();
+    let mode = parse_mode(&s.mode);
+    let private = (!s.private_app.is_empty() && (s.private_only || mode == Mode::Background))
+        .then(|| s.private_app.clone());
+    let spec = SessionSpec {
+        brain_url: url,
+        owner_token: Some(token),
+        mode,
+        private: private.clone(),
+        drive_allowed: s.drive_allowed,
+    };
+    let handle = app.clone();
+    let tx = winapp::open_session(spec, Box::new(move |event| forward(&handle, event)));
+    *shared.session.lock().unwrap() = Some((tx, mode, private));
+}
+
+/// One session event: to the panel, and the companion's part to the overlay.
+fn forward(app: &AppHandle, event: Event) {
+    match &event {
+        Event::Planned { x: Some(x), y: Some(y), line, .. } => companion(app, Some((*x, *y)), line),
+        Event::Task { state, .. } if state != "active" => companion(app, None, ""),
+        Event::Stopped | Event::Ended { .. } => companion(app, None, ""),
+        _ => {}
+    }
+    if let Event::Ended { .. } = &event {
+        // The session is gone; a request opens a new one.
+        let shared = app.state::<Shared>();
+        shared.session.lock().unwrap().take();
+    }
+    let _ = app.emit_to("main", "agent", &event);
+}
+
+#[derive(Clone, Serialize)]
+struct Companion {
+    visible: bool,
+    /// CSS pixels in the overlay window.
+    x: f64,
+    y: f64,
+    line: String,
+}
+
+/// Move the companion to a global screen point (physical pixels), or hide it.
+fn companion(app: &AppHandle, at: Option<(f64, f64)>, line: &str) {
+    let shared = app.state::<Shared>();
+    if !shared.settings.lock().unwrap().companion {
+        return;
+    }
+    let Some(overlay) = app.get_webview_window("overlay") else { return };
+    let payload = match at {
+        Some((x, y)) => {
+            let (ox, oy, scale) = overlay
+                .current_monitor()
+                .ok()
+                .flatten()
+                .map(|m| (m.position().x as f64, m.position().y as f64, m.scale_factor()))
+                .unwrap_or((0.0, 0.0, 1.0));
+            let _ = overlay.show();
+            Companion {
+                visible: true,
+                x: (x - ox) / scale,
+                y: (y - oy) / scale,
+                line: line.to_string(),
+            }
+        }
+        None => Companion {
+            visible: false,
+            x: 0.0,
+            y: 0.0,
+            line: String::new(),
+        },
+    };
+    let _ = app.emit_to("overlay", "companion", payload);
+}
+
+fn send(shared: &Shared, cmd: Command) -> Result<(), String> {
+    match shared.session.lock().unwrap().as_ref() {
+        Some((tx, ..)) => tx.send(cmd).map_err(|_| "the session has ended".to_string()),
+        None => Err("no session: check the brain status above".into()),
+    }
+}
+
+// ---- commands the panel calls ----
+
+#[derive(Serialize)]
+struct Snapshot {
+    settings: Settings,
+    /// Key variable -> saved in Credential Manager.
+    keys: BTreeMap<String, bool>,
+    session_open: bool,
+    version: &'static str,
+}
+
+#[tauri::command]
+fn snapshot(state: State) -> Snapshot {
+    let s = state.settings.lock().unwrap().clone();
+    let mut keys = BTreeMap::new();
+    for name in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY"] {
+        keys.insert(name.to_string(), creds::load(name).is_some());
+    }
+    Snapshot {
+        settings: s,
+        keys,
+        session_open: state.session.lock().unwrap().is_some(),
+        version: env!("CARGO_PKG_VERSION"),
+    }
+}
+
+/// Save settings and any keys typed (empty: keep; "-": delete), then
+/// restart the brain when the model changed, else reopen the session.
+#[tauri::command]
+fn save_settings(app: AppHandle, state: State, settings: Settings, keys: BTreeMap<String, String>) -> Result<(), String> {
+    for (name, value) in &keys {
+        if !name.ends_with("_API_KEY") || !name.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
+            return Err(format!("not a key name: {name}"));
+        }
+        match value.trim() {
+            "" => {}
+            "-" => creds::delete(name),
+            v => creds::save(name, v)?,
+        }
+    }
+    let old = state.settings.lock().unwrap().clone();
+    settings::save(&settings)?;
+    if old.shortcut != settings.shortcut {
+        register_shortcut(&app, &old.shortcut, &settings.shortcut)?;
+    }
+    *state.settings.lock().unwrap() = settings.clone();
+    let model_changed = old.provider != settings.provider
+        || old.decider != settings.decider
+        || old.stt != settings.stt
+        || old.stt_language != settings.stt_language
+        || keys.values().any(|v| !v.trim().is_empty());
+    if model_changed || state.brain.lock().unwrap().is_none() {
+        restart(app);
+    } else {
+        let a = app.clone();
+        std::thread::spawn(move || open_session(&a));
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct AppInfo {
+    name: String,
+    title: String,
+}
+
+#[tauri::command]
+fn list_apps() -> Vec<AppInfo> {
+    #[cfg(windows)]
+    {
+        freefall_windows::win::visible_apps()
+            .into_iter()
+            .map(|(name, title)| AppInfo { name, title })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// Switch mode (and app): a new session, as the brain is told the mode
+/// when the session starts.
+#[tauri::command]
+fn set_mode(app: AppHandle, state: State, mode: String, private_app: String, private_only: bool) -> Result<(), String> {
+    let m = Mode::parse(&mode).ok_or("unknown mode")?;
+    if m == Mode::Background && private_app.is_empty() {
+        return Err("Background acts inside one app: pick it first".into());
+    }
+    if m == Mode::Drive && !state.settings.lock().unwrap().drive_allowed {
+        return Err("Drive is off: allow it in Settings first".into());
+    }
+    {
+        let mut s = state.settings.lock().unwrap();
+        s.mode = mode;
+        s.private_app = private_app;
+        s.private_only = private_only;
+        settings::save(&s)?;
+    }
+    let a = app.clone();
+    std::thread::spawn(move || open_session(&a));
+    Ok(())
+}
+
+/// A typed request. Opens a session first when there is none.
+#[tauri::command]
+fn send_text(app: AppHandle, state: State, text: String) -> Result<(), String> {
+    if state.session.lock().unwrap().is_none() {
+        open_session(&app);
+    }
+    send(&state, Command::Text(text))
+}
+
+#[tauri::command]
+fn stop(state: State) -> Result<(), String> {
+    send(&state, Command::Stop)
+}
+
+#[tauri::command]
+fn confirm(state: State, id: String, approved: bool) -> Result<(), String> {
+    send(&state, Command::Confirm { id, approved })
+}
+
+#[tauri::command]
+fn consent(state: State, yes: bool) -> Result<(), String> {
+    send(&state, Command::Consent(yes))
+}
+
+#[tauri::command]
+fn talk(app: AppHandle, down: bool) -> Result<(), String> {
+    push_to_talk(&app, down)
+}
+
+#[tauri::command]
+fn restart_brain(app: AppHandle) {
+    restart(app);
+}
+
+#[tauri::command]
+fn quit(app: AppHandle) {
+    let shared = app.state::<Shared>();
+    close_session(&shared);
+    shared.brain.lock().unwrap().take();
+    app.exit(0);
+}
+
+// ---- push to talk ----
+
+#[cfg(windows)]
+fn pointer() -> Option<(f64, f64)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut p = POINT::default();
+    // SAFETY: p is a valid out parameter.
+    unsafe { GetCursorPos(&mut p) }.ok()?;
+    Some((p.x as f64, p.y as f64))
+}
+
+#[cfg(windows)]
+fn push_to_talk(app: &AppHandle, down: bool) -> Result<(), String> {
+    use freefall_windows::win::mic::Mic;
+    let shared = app.state::<Shared>();
+    if down {
+        if shared.mic.lock().unwrap().is_some() {
+            return Ok(()); // key repeat
+        }
+        if shared.settings.lock().unwrap().stt.trim().is_empty() {
+            let _ = app.emit_to("main", "talk", "off");
+            return Err("push to talk is off: pick a speech-to-text service in Settings".into());
+        }
+        if shared.session.lock().unwrap().is_none() {
+            open_session(app);
+        }
+        let tx = match shared.session.lock().unwrap().as_ref() {
+            Some((tx, ..)) => tx.clone(),
+            None => return Err("no session".into()),
+        };
+        let mic = Mic::start(Box::new(move |pcm| {
+            let _ = tx.send(Command::Audio(pcm));
+        }))?;
+        *shared.mic.lock().unwrap() = Some(mic);
+        let _ = app.emit_to("main", "talk", "listening");
+    } else {
+        // Dropping the microphone delivers the last block before the end.
+        let Some(mic) = shared.mic.lock().unwrap().take() else {
+            return Ok(());
+        };
+        drop(mic);
+        let _ = app.emit_to("main", "talk", "sent");
+        send(&shared, Command::AudioEnd(pointer()))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn push_to_talk(_: &AppHandle, _: bool) -> Result<(), String> {
+    Err("push to talk is Windows only".into())
+}
+
+fn register_shortcut(app: &AppHandle, old: &str, new: &str) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    if !old.is_empty() {
+        let _ = gs.unregister(old);
+    }
+    if new.is_empty() {
+        return Ok(());
+    }
+    gs.register(new)
+        .map_err(|e| format!("cannot use {new} as the talk shortcut (another program may hold it): {e}"))
+}
+
+// ---- windows and tray ----
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn build_overlay(app: &AppHandle) -> tauri::Result<()> {
+    let monitor = app.primary_monitor()?.ok_or(tauri::Error::WindowNotFound)?;
+    let scale = monitor.scale_factor();
+    let pos = monitor.position().to_logical::<f64>(scale);
+    let size = monitor.size().to_logical::<f64>(scale);
+    let w = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+        .title("Freefall companion")
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .shadow(false)
+        .resizable(false)
+        .visible(false)
+        .position(pos.x, pos.y)
+        .inner_size(size.width, size.height)
+        .build()?;
+    w.set_ignore_cursor_events(true)?;
+    Ok(())
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Show Freefall", true, None::<&str>)?;
+    let stop = MenuItem::with_id(app, "stop", "Stop (Esc twice)", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit Freefall", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&show, &stop, &sep, &quit_item])?;
+    TrayIconBuilder::with_id("freefall")
+        .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+        .tooltip("Freefall")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, e| match e.id.as_ref() {
+            "show" => show_main(app),
+            "stop" => {
+                let _ = send(&app.state::<Shared>(), Command::Stop);
+            }
+            "quit" => quit(app.clone()),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, e| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = e
+            {
+                show_main(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+fn main() {
+    let s = settings::load();
+    let shortcut = s.shortcut.clone();
+    let shared = Shared {
+        settings: Mutex::new(s),
+        ..Default::default()
+    };
+    tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    let down = event.state() == ShortcutState::Pressed;
+                    if let Err(e) = push_to_talk(app, down) {
+                        let _ = app.emit_to("main", "notice", e);
+                    }
+                })
+                .build(),
+        )
+        .manage(shared)
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            save_settings,
+            list_apps,
+            set_mode,
+            send_text,
+            stop,
+            confirm,
+            consent,
+            talk,
+            restart_brain,
+            quit
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            build_tray(&handle)?;
+            if let Err(e) = build_overlay(&handle) {
+                eprintln!("companion overlay: {e}");
+            }
+            if let Err(e) = register_shortcut(&handle, "", &shortcut) {
+                let _ = handle.emit_to("main", "notice", e);
+            }
+            show_main(&handle);
+            if handle.state::<Shared>().settings.lock().unwrap().onboarded {
+                restart(handle);
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the panel keeps Freefall in the tray; Quit is in its menu.
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main"
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("Freefall could not start its window");
+}
