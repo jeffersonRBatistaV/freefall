@@ -540,6 +540,44 @@ fn stop(state: State) -> Result<(), String> {
     send(&state, Command::Stop)
 }
 
+/// The model picker: the vendor's models, read by the brain's Python with
+/// the vendor's key (`freefall models --picker`). `key`: one the user typed
+/// and has not saved yet; else the saved one. The key goes only to that
+/// child process's environment, never to its command line.
+#[tauri::command]
+async fn list_models(vendor: String, key: Option<String>) -> Result<serde_json::Value, String> {
+    if !vendor.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') || vendor.is_empty() {
+        return Err("unknown provider".into());
+    }
+    let py = python()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new(py);
+        cmd.args(["-I", "-B", "-m", "freefall.cli", "models", "--picker", "--provider", &vendor]);
+        if let Some(name) = freefall_windows::app::key_env(&vendor) {
+            let value = key.filter(|k| !k.trim().is_empty()).map(|k| k.trim().to_string()).or_else(|| creds::load(name));
+            if let Some(v) = value {
+                cmd.env(name, v);
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let out = cmd.output().map_err(|e| format!("cannot run the brain's Python: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let line = text.lines().rev().find(|l| l.trim_start().starts_with('{')).unwrap_or("");
+        let v: serde_json::Value =
+            serde_json::from_str(line).map_err(|_| "the model list could not be read".to_string())?;
+        match v.get("error").and_then(|e| e.as_str()) {
+            Some(e) => Err(e.to_string()),
+            None => Ok(v),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Settings > Forget: drop every earlier request, here and in the brain.
 #[tauri::command]
 fn forget_memory(state: State) -> Result<(), String> {
@@ -756,6 +794,7 @@ fn main() {
             talk,
             restart_brain,
             forget_memory,
+            list_models,
             quit
         ])
         .setup(move |app| {

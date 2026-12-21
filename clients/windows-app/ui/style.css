@@ -439,3 +439,16 @@ details summary { cursor: pointer; color: var(--ink-2); font-size: 13px; margin-
   color: var(--ink-2);
 }
 .langs button[aria-pressed="true"] { background: var(--lilac); color: var(--on-lilac); border-color: var(--lilac); }
+
+/* Model picker per role: provider, then the provider's own list. */
+.picker { border-left: 3px solid var(--rule); padding: 2px 0 6px 12px; margin: 10px 0 18px; }
+.picker .field { margin: 6px 0; }
+.picker-model { display: grid; gap: 6px; }
+.picker-model select, .picker-model input {
+  padding: 8px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--sheet); width: 100%;
+}
+.picker-model select:focus, .picker-model input:focus { border-color: var(--coral); outline: none; }
+.picker-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 4px; }
+.picker-status { color: var(--ink-2); font-size: 12px; }
+.picker-status.bad { color: var(--cutaway); }
+.btn.small { padding: 4px 10px; font-size: 12px; }

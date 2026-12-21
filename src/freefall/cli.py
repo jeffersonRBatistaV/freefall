@@ -1398,11 +1398,32 @@ def cmd_bench(args) -> int:
 
 
 # ---------------------------------------------------------------------- models
+def _picker_vendors():
+    from .vendor_models import VENDORS
+
+    return VENDORS
+
+
 def cmd_models(args) -> int:
-    """Public model list of OpenRouter or Vercel AI Gateway, no key sent."""
+    """Public model list of OpenRouter or Vercel AI Gateway, no key sent.
+    With --picker: any vendor's list read with its key, as JSON, for the
+    app's model picker (vendor_models.py)."""
     from . import catalog
 
     cfg = _config_from_args(args)
+    if args.picker:
+        from . import vendor_models
+
+        try:
+            models = vendor_models.list_models(args.catalog_vendor, cfg)
+        except (vendor_models.ModelListError, ValueError) as exc:
+            print(json.dumps({"vendor": args.catalog_vendor, "error": str(exc)}))
+            return 1
+        print(json.dumps(vendor_models.to_json(args.catalog_vendor, models)))
+        return 0
+    if args.catalog_vendor not in catalog.CATALOG_VENDORS:
+        print(f"error: {args.catalog_vendor} has no public catalog; use --picker (sends your key)", file=sys.stderr)
+        return 1
     try:
         cat = catalog.load(args.catalog_vendor, cfg, refresh=args.refresh)
     except (catalog.CatalogError, ValueError) as exc:
@@ -1504,9 +1525,14 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     d.set_defaults(func=cmd_doctor)
 
-    m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
+    m = sub.add_parser(
+        "models", help="list a provider's models: OpenRouter and Vercel without a key, others with --picker"
+    )
     m.add_argument("--config", help="TOML config path")
-    m.add_argument("--provider", dest="catalog_vendor", required=True, choices=["openrouter", "vercel"])
+    m.add_argument("--provider", dest="catalog_vendor", required=True, choices=list(_picker_vendors()))
+    m.add_argument(
+        "--picker", action="store_true", help="JSON for the app's model picker, read with the vendor's key"
+    )
     m.add_argument("--vision", action="store_true", help="only models that take images")
     m.add_argument("--tools", action="store_true", help="only models that call tools")
     m.add_argument("--json", action="store_true", help="machine-readable output (for the app's model picker)")
