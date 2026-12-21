@@ -2043,6 +2043,11 @@ class Brain:
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
+        # Typing the same text again is never progress, even when the screen
+        # changed: typed into the wrong window (a chat), it changes the screen
+        # every time (live: "125*8" plus Return sent to a chat eight times).
+        if moved and any(a.startswith("type ") for a in acts):
+            moved = False
         if acts == self._prev_actions and not moved:
             self._repeat_streak += 1
         else:
