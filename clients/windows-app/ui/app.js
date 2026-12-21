@@ -135,8 +135,10 @@ function newTask(text) {
   feed(el("div", { class: "request" }, text));
   steps = feed(el("ol", { class: "steps" }));
   stepItems = {};
+  thinking = null;
 }
-function label(text) { feed(el("div", { class: "label" }, text)); }
+function label(text) { return feed(el("div", { class: "label" }, text)); }
+let thinking = null; // the Thinking line, removed when the first step shows
 
 function speak(text) {
   if (!snap.settings.speak_replies || !window.speechSynthesis) return;
@@ -172,14 +174,16 @@ function onAgent(e) {
       break;
     case "ready": break;
     case "label":
-      // Only before the first step: once steps show, they say it.
-      if (e.label === "Thinking" && !(steps && steps.children.length)) label(t("thinking"));
+      // Only until the first step shows: the steps say it from then on.
+      if (e.label === "Thinking" && !(steps && steps.children.length) && !thinking) thinking = label(t("thinking"));
       break;
     case "say":
       feed(el("div", { class: "reply" }, e.text));
       speak(e.text);
       break;
     case "planned": {
+      thinking?.remove();
+      thinking = null;
       if (!steps) steps = feed(el("ol", { class: "steps" }));
       const li = el("li", {}, el("code", {}, e.line), el("span", {}, "…"));
       stepItems[e.cmd_id] = li;
@@ -267,7 +271,7 @@ function collectKeys(root) {
 }
 
 // Onboarding: welcome, model, key (and voice), what is sent, the shortcut.
-const wizard = { step: 0, preset: "openai", voice: "", keys: {} };
+const wizard = { step: 0, preset: "openai", voice: "", keys: {}, language: "" };
 
 function renderWizard() {
   const root = $("sheet");
@@ -280,7 +284,14 @@ function renderWizard() {
   const p = PRESETS[wizard.preset];
 
   if (wizard.step === 0) {
-    root.append(el("h1", {}, t("welcomeTitle")), el("p", {}, t("welcomeBody")),
+    // The language first: Windows may be in English for someone who reads Spanish.
+    const langs = el("div", { class: "langs", role: "group", "aria-label": t("uiLanguage") });
+    for (const [code, name] of [["en", "English"], ["es", "Español"]]) {
+      langs.append(el("button", { type: "button", "aria-pressed": String(LANG === code), onclick: () => {
+        wizard.language = code; setLanguage(code); renderStatus(); renderWizard();
+      } }, name));
+    }
+    root.append(langs, el("h1", {}, t("welcomeTitle")), el("p", {}, t("welcomeBody")),
       nav(false, t("start"), () => { wizard.step = 1; renderWizard(); }));
   } else if (wizard.step === 1) {
     const grid = el("div", { class: "providers" });
@@ -358,6 +369,7 @@ async function finishWizard() {
     : PRESETS[wizard.preset];
   const stt = p.stt || (wizard.voice ? VOICES[wizard.voice].stt : "");
   const settings = { ...snap.settings, provider: p.provider, decider: p.decider, stt, onboarded: true };
+  if (wizard.language) settings.language = wizard.language;
   await call("save_settings", { settings, keys: wizard.keys });
   wizard.keys = {};
   await load();
@@ -449,6 +461,7 @@ function renderSettings() {
 
 async function load() {
   snap = await invoke("snapshot");
+  SYSTEM_LOCALE = snap.locale || "";
   renderStatus();
   renderMain();
 }

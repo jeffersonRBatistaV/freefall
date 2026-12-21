@@ -259,13 +259,47 @@ struct Snapshot {
     keys: BTreeMap<String, bool>,
     session_open: bool,
     version: &'static str,
+    /// Windows' regional format, e.g. "es-DO": the language "auto" picks.
+    /// WebView2's navigator.language follows the display language instead.
+    locale: String,
 }
+
+#[cfg(windows)]
+fn user_locale() -> String {
+    use windows::Win32::Globalization::GetUserDefaultLocaleName;
+    let mut buf = [0u16; 85];
+    // SAFETY: the buffer is LOCALE_NAME_MAX_LENGTH wide characters.
+    let n = unsafe { GetUserDefaultLocaleName(&mut buf) };
+    if n <= 1 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..n as usize - 1])
+}
+
+#[cfg(not(windows))]
+fn user_locale() -> String {
+    String::new()
+}
+
+/// Every key the window can save, for "saved" marks in setup and settings.
+const KEY_NAMES: [&str; 10] = [
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "AI_GATEWAY_API_KEY",
+    "OPENAI_COMPATIBLE_API_KEY",
+    "OLLAMA_API_KEY",
+    "GROQ_API_KEY",
+    "DEEPGRAM_API_KEY",
+];
 
 #[tauri::command]
 fn snapshot(state: State) -> Snapshot {
     let s = state.settings.lock().unwrap().clone();
     let mut keys = BTreeMap::new();
-    for name in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY"] {
+    for name in KEY_NAMES {
         keys.insert(name.to_string(), creds::load(name).is_some());
     }
     Snapshot {
@@ -273,6 +307,7 @@ fn snapshot(state: State) -> Snapshot {
         keys,
         session_open: state.session.lock().unwrap().is_some(),
         version: env!("CARGO_PKG_VERSION"),
+        locale: user_locale(),
     }
 }
 

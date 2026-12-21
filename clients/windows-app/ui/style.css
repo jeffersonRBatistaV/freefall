@@ -4,20 +4,25 @@
    line; and one loud thing, Stop, drawn as the red cutaway pillow of a rig.
    Red is only Stop (and Drive), yellow only a question waiting for you. */
 
+/* Palette: a sunset seen from the jump. Lilac sky, coral for what you do
+   (send, confirm, pick), lavender for where you are (the mode, talking).
+   Stop stays pure red, stitched, so it never reads as just another coral. */
 :root {
-  --air: #eef2f7;        /* the window */
-  --sheet: #ffffff;      /* fields, the composer */
-  --ink: #0f1e33;
-  --ink-2: #55657d;
-  --rule: #cdd6e3;
-  --cobalt: #2346d6;     /* actions, the selected mode */
-  --cobalt-wash: #e2e8fb;
-  --on-cobalt: #ffffff;
-  --cutaway: #e5361b;    /* Stop only */
-  --cutaway-dark: #a8230f;
-  --caution: #f0b400;    /* a question waiting for you */
-  --caution-wash: #fff6d6;
-  --ok: #13804a;
+  --air: #f6f1fb;          /* dawn: light mode */
+  --sheet: #ffffff;
+  --ink: #241b3d;
+  --ink-2: #6a5f86;
+  --rule: #e2d8f0;
+  --coral: #e85a3a;       /* coral: actions */
+  --coral-wash: #fde9e3;
+  --on-coral: #ffffff;
+  --lilac: #6b55d9;        /* lavender: where you are */
+  --on-lilac: #ffffff;
+  --cutaway: #e0202f;      /* Stop only */
+  --cutaway-dark: #9e1220;
+  --caution: #f2a516;      /* a question waiting for you */
+  --caution-wash: #fff3dc;
+  --ok: #1f9d6a;
   --display: "Bahnschrift", "DIN Alternate", "Segoe UI Variable Display", sans-serif;
   --body: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
@@ -26,19 +31,21 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --air: #0c1626;
-    --sheet: #13213a;
-    --ink: #e6ecf5;
-    --ink-2: #93a3bc;
-    --rule: #263754;
-    --cobalt: #7c9bff;
-    --cobalt-wash: #1a2a52;
-    --on-cobalt: #0c1626;
-    --cutaway: #ff5a3c;
-    --cutaway-dark: #b8321c;
-    --caution: #ffc933;
-    --caution-wash: #2e2610;
-    --ok: #4cc987;
+    --air: #1b1530;        /* dusk */
+    --sheet: #251d40;
+    --ink: #f3eefc;
+    --ink-2: #a99cc8;
+    --rule: #3a2f5c;
+    --coral: #ff7a59;
+    --coral-wash: #3b2338;
+    --on-coral: #1b1530;
+    --lilac: #b9a7ff;
+    --on-lilac: #1b1530;
+    --cutaway: #ff3346;
+    --cutaway-dark: #a3121f;
+    --caution: #ffc857;
+    --caution-wash: #3a2d1c;
+    --ok: #5ad6a0;
   }
 }
 
@@ -55,7 +62,7 @@ html, body {
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; }
-:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--lilac); outline-offset: 2px; }
 .hidden { display: none !important; }
 
 .app { display: flex; flex-direction: column; height: 100%; min-height: 0; }
@@ -77,8 +84,8 @@ button:disabled { cursor: not-allowed; }
   letter-spacing: .01em;
 }
 .brand svg { width: 24px; height: 24px; }
-.mark-bg { fill: var(--ink); }
-.mark-fg { fill: var(--air); }
+.mark-bg { fill: var(--coral); }
+.mark-fg { fill: var(--on-coral); }
 
 .status {
   margin-left: auto;
@@ -107,7 +114,7 @@ button:disabled { cursor: not-allowed; }
   display: grid;
   place-items: center;
 }
-.icon-btn:hover { background: var(--cobalt-wash); color: var(--ink); }
+.icon-btn:hover { background: var(--rule); color: var(--ink); }
 
 /* ---- modes: an instrument selector, the chosen one inked ---- */
 
@@ -131,7 +138,7 @@ button:disabled { cursor: not-allowed; }
   color: var(--ink-2);
 }
 .modes button:hover:not(:disabled) { color: var(--ink); background: var(--air); }
-.modes button[aria-pressed="true"] { background: var(--ink); color: var(--air); }
+.modes button[aria-pressed="true"] { background: var(--lilac); color: var(--on-lilac); }
 .modes button[data-mode="drive"][aria-pressed="true"] { background: var(--cutaway); color: #fff; }
 .modes button:disabled { opacity: .4; }
 
@@ -207,7 +214,7 @@ button:disabled { cursor: not-allowed; }
 .steps li::before {
   content: counter(step);
   font: 500 12px var(--display);
-  color: var(--ink-2);
+  color: var(--lilac);
 }
 .steps li::after {
   /* the tick on the line */
@@ -250,8 +257,8 @@ button:disabled { cursor: not-allowed; }
   font-weight: 600;
 }
 .btn:hover:not(:disabled) { border-color: var(--ink-2); }
-.btn.primary { background: var(--cobalt); border-color: var(--cobalt); color: var(--on-cobalt); }
-.btn.primary:hover:not(:disabled) { filter: brightness(1.08); border-color: var(--cobalt); }
+.btn.primary { background: var(--coral); border-color: var(--coral); color: var(--on-coral); }
+.btn.primary:hover:not(:disabled) { filter: brightness(1.08); border-color: var(--coral); }
 .btn.danger { color: var(--cutaway); border-color: var(--cutaway); background: none; }
 .btn:disabled { opacity: .5; }
 
@@ -273,7 +280,7 @@ button:disabled { cursor: not-allowed; }
   border-radius: 10px;
   background: var(--air);
 }
-.composer textarea:focus { border-color: var(--cobalt); outline: none; }
+.composer textarea:focus { border-color: var(--coral); outline: none; }
 
 .controls { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
 
@@ -294,18 +301,18 @@ button:disabled { cursor: not-allowed; }
   user-select: none;
 }
 .talk svg { position: relative; z-index: 1; width: 26px; height: 26px; }
-.talk svg path { fill: var(--cobalt); }
+.talk svg path { fill: var(--lilac); }
 .talk span { position: relative; z-index: 1; }
 .talk::after {
   content: "";
   position: absolute;
   inset: 100% 0 0 0;
-  background: var(--cobalt);
+  background: var(--lilac);
   transition: inset .2s ease-out;
 }
-.talk.listening { color: var(--on-cobalt); border-color: var(--cobalt); }
+.talk.listening { color: var(--on-lilac); border-color: var(--lilac); }
 .talk.listening::after { inset: 0; }
-.talk.listening svg path { fill: var(--on-cobalt); }
+.talk.listening svg path { fill: var(--on-lilac); }
 .talk:disabled { opacity: .4; }
 
 .send {
@@ -314,8 +321,8 @@ button:disabled { cursor: not-allowed; }
   padding: 0 16px;
   border: 0;
   border-radius: 8px;
-  background: var(--cobalt);
-  color: var(--on-cobalt);
+  background: var(--coral);
+  color: var(--on-coral);
   font-weight: 600;
 }
 .send:hover { filter: brightness(1.08); }
@@ -369,9 +376,9 @@ kbd { font: 11.5px var(--mono); border: 1px solid var(--rule); border-bottom-wid
   border-radius: 8px;
   background: var(--sheet);
 }
-.field input:focus, .field select:focus { border-color: var(--cobalt); outline: none; }
+.field input:focus, .field select:focus { border-color: var(--coral); outline: none; }
 .check { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0; }
-.check input { margin-top: 4px; accent-color: var(--cobalt); }
+.check input { margin-top: 4px; accent-color: var(--coral); }
 .check small { display: block; color: var(--ink-2); font-size: 12px; }
 .known { color: var(--ink-2); font-size: 12px; line-height: 1.5; }
 
@@ -398,7 +405,7 @@ kbd { font: 11.5px var(--mono); border: 1px solid var(--rule); border-bottom-wid
 }
 .providers button + button { border-top: 1px solid var(--rule); }
 .providers button:hover { background: var(--air); }
-.providers button[aria-pressed="true"] { border-left-color: var(--cobalt); background: var(--cobalt-wash); }
+.providers button[aria-pressed="true"] { border-left-color: var(--coral); background: var(--coral-wash); }
 .providers small { color: var(--ink-2); font-size: 12.5px; font-weight: 400; text-align: right; }
 
 .steps-nav { display: flex; justify-content: space-between; align-items: center; margin-top: 24px; }
@@ -420,3 +427,15 @@ details summary { cursor: pointer; color: var(--ink-2); font-size: 13px; margin-
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* Language on the welcome step: two words, the chosen one inked. */
+.langs { display: flex; gap: 4px; margin: 10px 0 18px; }
+.langs button {
+  border: 1px solid var(--rule);
+  background: none;
+  padding: 4px 12px;
+  border-radius: 14px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.langs button[aria-pressed="true"] { background: var(--lilac); color: var(--on-lilac); border-color: var(--lilac); }

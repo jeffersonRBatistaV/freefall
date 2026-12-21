@@ -234,8 +234,10 @@ const STRINGS = {
 
 let LANG = "en";
 
+// `locale`: Windows' regional format from the app (snapshot), else the WebView's.
+let SYSTEM_LOCALE = "";
 function setLanguage(pref) {
-  const auto = (navigator.language || "en").slice(0, 2);
+  const auto = (SYSTEM_LOCALE || navigator.language || "en").slice(0, 2).toLowerCase();
   LANG = pref && pref !== "auto" ? pref : auto;
   if (!STRINGS[LANG]) LANG = "en";
   document.documentElement.lang = LANG;

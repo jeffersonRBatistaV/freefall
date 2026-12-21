@@ -30,6 +30,7 @@ tauri-plugin-global-shortcut = "2"
 version = "=0.62.2"
 features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Security_Credentials",
     "Win32_UI_WindowsAndMessaging",
 ]
