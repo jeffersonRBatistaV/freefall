@@ -624,12 +624,14 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the panel keeps Freefall in the tray; Quit is in its menu.
+            // Closing the panel quits Freefall, brain included: people expect
+            // the X to close it, and a hidden Freefall still listening for
+            // the talk shortcut surprised them.
             if let WindowEvent::CloseRequested { api, .. } = event
                 && window.label() == "main"
             {
                 api.prevent_close();
-                let _ = window.hide();
+                quit(window.app_handle().clone());
             }
         })
         .run(tauri::generate_context!())

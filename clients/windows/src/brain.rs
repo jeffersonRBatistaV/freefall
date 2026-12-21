@@ -160,8 +160,17 @@ impl StartedBrain {
         drop(self.child.stdin.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // The readers end when the brain's pipes close. A process the brain
+        // started may still hold them, so wait a little, then leave them:
+        // quitting must not hang on it.
+        let until = Instant::now() + Duration::from_secs(2);
         for reader in self.readers.drain(..) {
-            let _ = reader.join();
+            while !reader.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if reader.is_finished() {
+                let _ = reader.join();
+            }
         }
     }
 
