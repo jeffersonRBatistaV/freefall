@@ -186,6 +186,8 @@ function onAgent(e) {
       speak(`${t("confirmTitle")} ${e.summary}`);
       break;
     case "task":
+      // A task this window did not start (Claude Code over MCP): show what it is.
+      if (e.state === "active" && !steps) newTask(e.title);
       if (e.state === "done") { label(t("done")); steps = null; }
       else if (e.state === "stopped") { label(t("taskStopped")); steps = null; }
       saveHistory(e);
@@ -325,6 +327,7 @@ function renderSettings() {
   const speakBox = el("input", { type: "checkbox", checked: s.speak_replies });
   const companionBox = el("input", { type: "checkbox", checked: s.companion });
   const privateBox = el("input", { type: "checkbox", checked: s.private_only });
+  const toolsBox = el("input", { type: "checkbox", checked: s.share_for_tools });
   const uiLang = el("select", {}, ["auto", "en", "es"].map((v) => el("option", { value: v }, v === "auto" ? t("auto") : v === "en" ? "English" : "Español")));
   uiLang.value = s.language || "auto";
   const keysBox = el("div");
@@ -369,6 +372,7 @@ function renderSettings() {
     el("label", { class: "check" }, companionBox, el("span", {}, t("companion"), el("small", {}, t("companionHelp")))),
     el("h2", {}, t("privacySection")),
     el("label", { class: "check" }, privateBox, el("span", {}, t("privateOnly"), el("small", {}, t("privateOnlyHelp")))),
+    el("label", { class: "check" }, toolsBox, el("span", {}, t("shareTools"), el("small", {}, t("shareToolsHelp")))),
     el("h2", {}, t("driveSection")), driveBox,
     field(t("uiLanguage"), uiLang),
     el("div", { class: "steps-nav" },
@@ -376,7 +380,7 @@ function renderSettings() {
       el("button", { class: "btn primary", type: "button", onclick: async () => {
         const settings = { ...s, provider: provider.value.trim(), decider: decider.value.trim(), stt: stt.value.trim(),
           stt_language: lang.value.trim(), shortcut: shortcut.value.trim(), speak_replies: speakBox.checked,
-          companion: companionBox.checked, private_only: privateBox.checked, drive_allowed: driveAllowed, language: uiLang.value };
+          companion: companionBox.checked, private_only: privateBox.checked, share_for_tools: toolsBox.checked, drive_allowed: driveAllowed, language: uiLang.value };
         if (!settings.drive_allowed && settings.mode === "drive") settings.mode = "dry-run";
         await call("save_settings", { settings, keys: collectKeys(keysBox) });
         await load();

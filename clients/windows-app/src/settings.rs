@@ -26,6 +26,9 @@ pub struct Settings {
     pub private_only: bool,
     /// Drive was allowed by typing "drive" in Settings.
     pub drive_allowed: bool,
+    /// Keep sharing the screen between tasks, so Claude Code (freefall mcp)
+    /// can look and start tasks.
+    pub share_for_tools: bool,
     /// Read replies aloud with a Windows voice.
     pub speak_replies: bool,
     /// Push-to-talk shortcut, Tauri's accelerator syntax.
@@ -48,6 +51,7 @@ impl Default for Settings {
             private_app: String::new(),
             private_only: false,
             drive_allowed: false,
+            share_for_tools: false,
             speak_replies: false,
             shortcut: "Control+Space".into(),
             companion: true,

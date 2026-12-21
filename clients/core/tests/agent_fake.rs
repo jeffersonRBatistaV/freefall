@@ -58,6 +58,13 @@ impl Brain {
 }
 
 fn start(consent_dir: &str) -> (Sender<Command>, Receiver<Event>, Brain, std::thread::JoinHandle<()>) {
+    start_with(consent_dir, false)
+}
+
+fn start_with(
+    consent_dir: &str,
+    share_for_tools: bool,
+) -> (Sender<Command>, Receiver<Event>, Brain, std::thread::JoinHandle<()>) {
     let (client_end, brain_end) = mem_pair();
     let mut brain = Brain(brain_end);
     brain.say(
@@ -72,6 +79,7 @@ fn start(consent_dir: &str) -> (Sender<Command>, Receiver<Event>, Brain, std::th
         brain_url: "ws://127.0.0.1:8765/v1/session".into(),
         cfg,
         consent_path: Some(dir.join("client-consent.json")),
+        share_for_tools,
     };
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (ev_tx, ev_rx) = mpsc::channel();
@@ -83,6 +91,32 @@ fn start(consent_dir: &str) -> (Sender<Command>, Receiver<Event>, Brain, std::th
     });
     brain.next_event(); // session.create
     (cmd_tx, ev_rx, brain, worker)
+}
+
+#[test]
+fn sharing_for_tools_sends_frames_between_tasks_but_never_before_consent() {
+    let (cmds, events, mut brain, worker) = start_with("tools", true);
+    wait_for(&events, |e| matches!(e, Event::ConsentNeeded { .. }));
+    assert!(
+        !brain.frame_within(Duration::from_millis(300)),
+        "no frame before consent"
+    );
+    cmds.send(Command::Consent(true)).unwrap();
+    wait_for(&events, |e| *e == Event::Ready);
+    assert!(
+        brain.frame_within(Duration::from_millis(1500)),
+        "frames with no task, for tools"
+    );
+    cmds.send(Command::Stop).unwrap();
+    wait_for(&events, |e| *e == Event::Stopped);
+    // Frames already sent may still be in flight.
+    while brain.frame_within(Duration::from_millis(100)) {}
+    assert!(
+        !brain.frame_within(Duration::from_millis(1500)),
+        "Stop stops sharing too"
+    );
+    cmds.send(Command::Quit).unwrap();
+    worker.join().unwrap();
 }
 
 fn wait_for(events: &Receiver<Event>, want: impl Fn(&Event) -> bool) -> Event {
@@ -231,6 +265,7 @@ fn consent_is_asked_once_per_set_of_recipients() {
         brain_url: "ws://127.0.0.1:8765/v1/session".into(),
         cfg: ClientConfig::new("freefall-windows/0.3"),
         consent_path: Some(dir.join("client-consent.json")),
+        share_for_tools: false,
     };
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (ev_tx, ev_rx) = mpsc::channel();

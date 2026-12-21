@@ -100,6 +100,8 @@ pub struct SessionSpec {
     pub private: Option<String>,
     /// The user allowed Drive in the window (its own confirmation).
     pub drive_allowed: bool,
+    /// Share the screen between tasks, for tools over MCP (agent::Setup).
+    pub share_for_tools: bool,
 }
 
 /// Open a session on its own thread (COM, capture and hooks live there) and
@@ -154,6 +156,7 @@ fn session_thread(spec: SessionSpec, rx: mpsc::Receiver<AgentCommand>, mut emit:
             brain_url: spec.brain_url.clone(),
             cfg,
             consent_path: consent::default_path(),
+            share_for_tools: spec.share_for_tools,
         };
         Ok((setup, backends, monitor))
     })();

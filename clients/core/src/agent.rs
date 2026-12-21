@@ -103,6 +103,10 @@ pub struct Setup {
     pub cfg: ClientConfig,
     /// Where accepted recipients are kept (`~/.freefall/client-consent.json`).
     pub consent_path: Option<std::path::PathBuf>,
+    /// Frames go between tasks too, a second apart, so tools over MCP (a task
+    /// Claude Code starts, freefall_observe) find a fresh screen. Off: frames
+    /// go only while one of this window's tasks runs.
+    pub share_for_tools: bool,
 }
 
 /// How often a frame goes while a task runs (the command line uses the same).
@@ -177,7 +181,9 @@ fn serve_on<T: Transport>(
         return Ok(());
     }
     emit(Event::Ready);
-    Session::new(c).serve(commands, emit)
+    let mut session = Session::new(c);
+    session.always = setup.share_for_tools;
+    session.serve(commands, emit)
 }
 
 /// Ask once per new set of recipients, as the command line does. Ok(false)
@@ -259,6 +265,8 @@ struct Session<T: Transport> {
     c: Client<T>,
     /// A task is running (or a request was just sent): frames go.
     busy: bool,
+    /// Share the screen between tasks too (Setup::share_for_tools).
+    always: bool,
     warm_until: Option<Instant>,
     last_frame: Option<Instant>,
     results_seen: usize,
@@ -271,6 +279,7 @@ impl<T: Transport> Session<T> {
         Session {
             c,
             busy: false,
+            always: false,
             warm_until: None,
             last_frame: None,
             results_seen: 0,
@@ -434,10 +443,11 @@ impl<T: Transport> Session<T> {
         }
     }
 
-    /// A frame a second while a task runs; none between tasks.
+    /// A frame a second while a task runs; none between tasks, unless the
+    /// screen is shared for tools.
     fn capture(&mut self, emit: &mut impl FnMut(Event)) -> Result<(), String> {
         let warm = self.warm_until.is_some_and(|t| Instant::now() < t);
-        if !(self.busy || warm) || self.c.stopped() {
+        if !(self.always || self.busy || warm) || self.c.stopped() {
             return Ok(());
         }
         if self.last_frame.is_some_and(|t| t.elapsed() < FRAME_EVERY) {
