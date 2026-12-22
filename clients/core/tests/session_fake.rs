@@ -1257,3 +1257,53 @@ fn a_task_moves_only_between_the_apps_the_user_ticked() {
     assert_eq!(r[0]["error"], json!("no_frame_mapping"));
     assert!(h.posted.borrow().is_empty());
 }
+
+/// Two screens; the app's windows as the test sets them, the front one first.
+struct TwoScreens {
+    windows: std::rc::Rc<std::cell::RefCell<Vec<freefall_client_core::privacy::WindowInfo>>>,
+    inner: freefall_client_core::fakes::FakeCapture,
+}
+impl freefall_client_core::backend::Capture for TwoScreens {
+    fn displays(&self) -> Vec<DisplayInfo> {
+        let one = self.inner.displays().remove(0);
+        vec![one.clone(), DisplayInfo { id: 2, origin: [-1280.0, 0.0], ..one }]
+    }
+    fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+        Some([if display == 2 { -1280.0 } else { 0.0 }, 0.0, 1280.0, 800.0])
+    }
+    fn windows(&self) -> Vec<freefall_client_core::privacy::WindowInfo> {
+        self.windows.borrow().clone()
+    }
+    fn grab(
+        &mut self,
+        display: u32,
+        plan: &freefall_client_core::privacy::CapturePlan,
+    ) -> Result<freefall_client_core::backend::Frame, String> {
+        self.inner.grab(display, plan)
+    }
+}
+
+#[test]
+fn a_dialog_on_the_other_screen_is_seen() {
+    let win = |rect| freefall_client_core::privacy::WindowInfo { owner: APP, rect, on_screen: true };
+    let main = win([100.0, 100.0, 800.0, 500.0]);
+    let windows = std::rc::Rc::new(std::cell::RefCell::new(vec![main.clone()]));
+    let shared = windows.clone();
+    let (mut c, mut brain, _) = session_of(Mode::Background, true, move |_, b| {
+        let mut inner = freefall_client_core::fakes::FakeCapture::new();
+        inner.owner = Some(APP);
+        b.capture = Box::new(TwoScreens { windows: shared, inner });
+    });
+    let shown = |c: &mut Client<MemTransport>, brain: &mut Brain| {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        let display = brain.expect("media.frame.meta")["display"].clone();
+        while !brain.idle() {}
+        display
+    };
+    assert_eq!(shown(&mut c, &mut brain), json!(1));
+    windows.borrow_mut().insert(0, win([-1200.0, 100.0, 400.0, 300.0]));
+    assert_eq!(shown(&mut c, &mut brain), json!(2));
+    windows.borrow_mut().remove(0);
+    assert_eq!(shown(&mut c, &mut brain), json!(1), "back once it closed");
+}

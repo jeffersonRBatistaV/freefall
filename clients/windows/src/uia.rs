@@ -178,13 +178,19 @@ fn non_empty(s: &str) -> Option<String> {
     (!s.trim().is_empty()).then(|| s.to_string())
 }
 
+/// The arrow of a classic drop-down or split button. Windows names it like the
+/// button itself: a file dialog showed three buttons called "Open".
+fn list_arrow(e: &UiaElement) -> bool {
+    role(e.control_type) == "button" && e.automation_id == "DropDown" && !e.name.is_empty()
+}
+
 /// `start_time` answers the start time of a pid (GetProcessTimes), so each
 /// node carries the app instance it belongs to and the core can drop nodes
 /// of any other process.
 pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode {
     AxNode {
         role: role(e.control_type).to_string(),
-        title: non_empty(&e.name),
+        title: if list_arrow(e) { Some(format!("{} (arrow that opens its list)", e.name)) } else { non_empty(&e.name) },
         label: non_empty(&e.help_text),
         placeholder: None,
         id: non_empty(&e.automation_id),
@@ -350,6 +356,21 @@ mod tests {
         assert_eq!(state(control::TAB_ITEM, None, true), Some("selected"));
         assert_eq!(state(control::TAB_ITEM, None, false), None);
         assert_eq!(state(control::EDIT, Some(1), true), None);
+    }
+
+    #[test]
+    fn the_arrow_of_a_list_is_not_named_like_the_button() {
+        let named = |id: &str| {
+            let e = UiaElement {
+                control_type: control::BUTTON,
+                name: "Open".into(),
+                automation_id: id.into(),
+                ..Default::default()
+            };
+            to_ax(&e, &|_| Some(1)).title.unwrap()
+        };
+        assert_eq!(named("DropDown"), "Open (arrow that opens its list)");
+        assert_eq!(named("1"), "Open");
     }
 
     #[test]

@@ -593,6 +593,7 @@ class Brain:
         self.app_notes = app_notes
         # Pointer lane for `point "..."` lines; None = not available here.
         self.pointer = pointer
+        self._missed = ""  # the cell or point line of this turn that did not get there
         self._noted: list[Frame] = []  # the screens it took notes on
         # files.FileMaker for `file "name" "..."` lines; None = not here.
         self.files = files
@@ -1573,6 +1574,14 @@ class Brain:
         """Gate and run one line. `plan` is the `_plan(cmd)` the caller made
         for `assessment`; a fast line checked again gets the same keywords."""
         await self._run_held_back(cmd, timing, frame)
+        if self._missed and cmd.verb in MUTATING:
+            # Written for the place that line was to go to: typed anywhere
+            # else it changes something nobody asked for.
+            self._not_run(cmd)
+            timing.extra["skipped"] = "missed"
+            self.confirmed.append(f"{cmd.as_written} (skipped: {self._missed} did not get there)")
+            self._finish_timing(timing)
+            return
         if self._stopping():
             self._not_run(cmd)
             self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
@@ -1917,9 +1926,13 @@ class Brain:
         if pointer is None:
             timing.dispatched_t = self.clock.now()
             timing.extra["error"] = "no_pointer"
+            self._missed = cmd.as_written
             self.confirmed.append(f"{cmd.raw} (error: no pointer lane)")
             self.feedback.append(
-                "point is unavailable here: it needs FREEFALL_POINTER and a client with a target app. "
+                "cell needs a spreadsheet in front, with its name box in the element list. Look at the screenshot: "
+                "a dialog or another window may be open."
+                if cell
+                else "point is unavailable here: it needs FREEFALL_POINTER and a client with a target app. "
                 "Use click/move/scroll lines instead."
             )
             self._finish_timing(timing)
@@ -1967,6 +1980,7 @@ class Brain:
         self.confirmed.append(f"{cmd.raw} ({summary})")
         if result.status not in ("done", "pressed"):
             self.feedback.append(f"{cmd.raw} ended: {result.status} {result.detail}".strip())
+            self._missed = cmd.as_written
         if result.status in ("error", "stopped"):
             timing.extra["error"] = f"point_{result.status}"
         self._log(
@@ -3248,6 +3262,7 @@ class Brain:
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0
+            self._missed = ""
             # _turn hands these to the model and clears them; a turn planned
             # again after a model blip gets them back.
             feedback_before, images_before = list(self.feedback), list(self.extra_images)

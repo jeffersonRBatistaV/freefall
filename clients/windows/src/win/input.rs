@@ -13,10 +13,12 @@ use freefall_client_core::backend::Input;
 use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
+use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
 use windows::Win32::Foundation::{ERROR_INVALID_WINDOW_HANDLE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::System::WindowsProgramming::{SYSTEM_PROCESS_INFORMATION, SYSTEM_THREAD_INFORMATION};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationScrollPattern, TreeScope_Subtree,
     UIA_IsScrollPatternAvailablePropertyId, UIA_ScrollPatternId, UIA_ScrollPatternNoScroll,
@@ -27,7 +29,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GA_ROOT, GUITHREADINFO, GetAncestor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
 
 use super::{monitor, probe};
@@ -171,31 +173,81 @@ fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     })
 }
 
-/// Wait until the target took what was posted to it. A sent message runs the
-/// next time its thread looks for messages, before the next posted one: as
-/// many of them as were posted (and the key's own handling) end after all of
-/// it. A fixed wait is not enough for an app just opened or a busy computer.
-fn taken(h: HWND, posted: usize) {
+/// Whether a thread sleeps until its next message, so its queue is empty: it
+/// took everything posted to it. None: Windows did not say.
+fn waits_for_messages(pid: u32, thread: u32) -> Option<bool> {
+    const WAITING: u32 = 5;
+    const FOR_A_MESSAGE: u32 = 13; // KWAIT_REASON::WrUserRequest
+    let mut buf: Vec<u64> = vec![0; 1 << 17];
+    loop {
+        let (mut need, room) = (0u32, (buf.len() * 8) as u32);
+        // SAFETY: writes at most `room` bytes to the buffer.
+        let status = unsafe {
+            NtQuerySystemInformation(SystemProcessInformation, buf.as_mut_ptr().cast(), room, &mut need)
+        };
+        if status.is_ok() {
+            break;
+        }
+        if need <= room || need > 1 << 26 {
+            return None;
+        }
+        buf.resize(need as usize / 8 + (1 << 13), 0);
+    }
+    let (base, end) = (buf.as_ptr().cast::<u8>(), buf.len() * 8);
+    let (head, each) = (size_of::<SYSTEM_PROCESS_INFORMATION>(), size_of::<SYSTEM_THREAD_INFORMATION>());
+    let mut at = 0;
+    while at + head <= end {
+        // SAFETY: inside the buffer Windows filled; read by copy.
+        let p = unsafe { base.add(at).cast::<SYSTEM_PROCESS_INFORMATION>().read_unaligned() };
+        if p.UniqueProcessId.0 as usize == pid as usize {
+            for i in 0..p.NumberOfThreads as usize {
+                let from = at + head + i * each;
+                if from + each > end {
+                    return None;
+                }
+                // SAFETY: as above.
+                let t = unsafe { base.add(from).cast::<SYSTEM_THREAD_INFORMATION>().read_unaligned() };
+                if t.ClientId.UniqueThread.0 as usize == thread as usize {
+                    return Some(t.ThreadState == WAITING && t.WaitReason == FOR_A_MESSAGE);
+                }
+            }
+            return None;
+        }
+        if p.NextEntryOffset == 0 {
+            return None;
+        }
+        at += p.NextEntryOffset as usize;
+    }
+    None
+}
+
+/// Wait until the target took what was posted to it. A fixed wait is not
+/// enough for an app just opened or a busy computer, and an answered message
+/// is not either: it may pass the ones before it.
+fn taken(h: HWND) {
+    let mut pid = 0;
+    // SAFETY: plain query with a valid out pointer.
+    let thread = unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
     let since = Instant::now();
-    for _ in 0..posted + 3 {
-        if since.elapsed() > TAKEN_WITHIN {
+    let mut quiet = 0;
+    while since.elapsed() < TAKEN_WITHIN {
+        match waits_for_messages(pid, thread) {
+            None => return,
+            Some(true) => quiet += 1,
+            Some(false) => quiet = 0,
+        }
+        if quiet == 2 {
             return;
         }
-        // SAFETY: WM_NULL carries nothing and does nothing; bounded wait.
-        let answered = unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 2000, None) };
-        if answered.0 == 0 {
-            return;
-        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
-const TAKEN_WITHIN: Duration = Duration::from_secs(5);
+const TAKEN_WITHIN: Duration = Duration::from_millis(1500);
 
 /// Time for the target to take a posted key before the text behind it.
 const AFTER_KEY: Duration = Duration::from_millis(100);
 thread_local! {
     static LAST_KEY: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// Messages posted since the target was last seen to take them all.
-    static POSTED: Cell<usize> = const { Cell::new(0) };
 }
 
 fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
@@ -214,11 +266,8 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 Some(h) => h,
                 None => *focus.insert(focus_window(target)?),
             };
-            taken(h, POSTED.take());
+            taken(h);
             focus = None; // the key or click may have moved it (Tab in a dialog)
-        }
-        if !matches!(m, Msg::Sleep { .. }) {
-            POSTED.set(POSTED.get() + 1);
         }
         if matches!(m, Msg::Key { .. } | Msg::Mouse { .. }) {
             LAST_KEY.set(Some(Instant::now()));
@@ -456,5 +505,33 @@ impl WinInput {
             return Err(format!("input: Windows blocked releasing {}", names.join(", ")));
         }
         Ok(names)
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+    use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, PostThreadMessageW, WM_QUIT};
+
+    /// A thread that waits for messages is told from one that works.
+    #[test]
+    fn a_thread_with_nothing_left_to_take_is_seen() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiting = std::thread::spawn(move || unsafe {
+            tx.send(GetCurrentThreadId()).unwrap();
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).0 > 0 {}
+        });
+        let id = rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let (pid, me) = unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
+        assert_eq!(waits_for_messages(pid, id), Some(true));
+        assert_eq!(waits_for_messages(pid, me), Some(false), "this one is running");
+        let started = Instant::now();
+        waits_for_messages(pid, id);
+        println!("one look: {:?}", started.elapsed());
+        unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)).unwrap() };
+        waiting.join().unwrap();
     }
 }

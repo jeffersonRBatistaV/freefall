@@ -467,6 +467,14 @@ impl<T: Transport> Client<T> {
         // Live layout first (#748): bounds, windows and input must agree
         // with the OS right now, not with startup coordinates.
         self.b.capture.refresh();
+        // The app's front window may be on another screen than the one it
+        // started on: a dialog opens where the app last showed it.
+        if let CaptureScope::Private { display, binding, .. } = &mut self.cfg.scope
+            && let Some(now) =
+                privacy::private_display(*binding, &self.b.capture.displays(), &self.b.capture.windows())
+        {
+            *display = now;
+        }
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
         let windows = self.b.capture.windows();

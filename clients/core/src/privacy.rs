@@ -266,14 +266,25 @@ const CONTENT: [&str; 2] = ["text", "image"];
 
 /// Build the numbered element table of the bound target: enabled controls,
 /// then disabled ones, then text and images, each in reading order; at most
-/// 150 (`truncated` when more). Nodes of other processes, secure fields and
+/// 150 (`truncated` when more: the front window's come first, and what a row
+/// says about itself last, so a dialog's own fields and buttons are always
+/// there). A window listed twice, by itself and inside its owner, counts
+/// once. Nodes of other processes, secure fields and
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
-    type Found<'a> = Vec<(u8, &'a AxNode, Option<String>)>;
+    /// Group, node, dialog text, and whether it only describes its row.
+    type Found<'a> = Vec<(u8, &'a AxNode, Option<String>, bool)>;
     let mut found: Found = Vec::new();
     /// `dialog`: the text of the innermost dialog `n` sits in. A dialog with
     /// no text keeps the one around it: the field is never dropped.
-    fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], dialog: Option<&str>, out: &mut Found<'a>) {
+    fn walk<'a>(
+        n: &'a AxNode,
+        binding: TargetBinding,
+        frame: [u32; 2],
+        dialog: Option<&str>,
+        in_row: bool,
+        out: &mut Found<'a>,
+    ) {
         if n.secure || n.owner != Some(binding) {
             return; // the whole subtree
         }
@@ -287,24 +298,42 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             None
         };
         if let (Some(g), true) = (group, inside) {
-            out.push((g, n, dialog.map(str::to_string)));
+            let detail = in_row && ["field", "text", "image"].contains(&n.role.as_str());
+            out.push((g, n, dialog.map(str::to_string), detail));
         }
         let own = n.dialog.then(|| dialog_text(n, binding)).filter(|t| !t.is_empty());
         let inner = own.as_deref().or(dialog);
         for c in &n.children {
-            walk(c, binding, frame, inner, out);
+            walk(c, binding, frame, inner, n.role == "row" || n.role == "listitem", out);
         }
     }
-    for r in roots {
-        walk(r, binding, frame, None, &mut found);
+    // The front window is read first.
+    let mut ranked: Vec<(usize, _)> = Vec::new();
+    let mut seen = std::collections::HashMap::new();
+    for (window, r) in roots.iter().enumerate() {
+        walk(r, binding, frame, None, false, &mut found);
+        for f in found.drain(..) {
+            let n = f.1;
+            let key = (&n.role, &n.title, &n.label, &n.placeholder, &n.id, &n.value, n.rect);
+            let at = *seen.entry(key).or_insert(ranked.len());
+            if at == ranked.len() {
+                ranked.push((window, f));
+            } else if ranked[at].1.2.is_none() {
+                ranked[at].1.2 = f.2; // what the gate reads about a dialog's button
+            }
+        }
     }
-    found.sort_by_key(|(g, n, _)| (*g, n.rect[1], n.rect[0]));
-    let truncated = found.len() > MAX_ELEMENTS;
+    let truncated = ranked.len() > MAX_ELEMENTS;
+    if truncated {
+        ranked.sort_by_key(|(window, (g, n, _, detail))| (*window, *detail, *g, n.rect[1], n.rect[0]));
+        ranked.truncate(MAX_ELEMENTS);
+    }
+    let mut found: Found = ranked.into_iter().map(|(_, f)| f).collect();
+    found.sort_by_key(|(g, n, _, _)| (*g, n.rect[1], n.rect[0]));
     let table = found
         .into_iter()
-        .take(MAX_ELEMENTS)
         .enumerate()
-        .map(|(i, (_, n, dialog))| AxElement {
+        .map(|(i, (_, n, dialog, _))| AxElement {
             n: Some(i as u32 + 1),
             role: n.role.clone(),
             title: n.title.clone(),
@@ -450,6 +479,39 @@ mod tests {
             rect,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_dialog_in_front_keeps_its_field_and_buttons_in_a_long_list() {
+        let mut dialog = node("window", "Open", APP, [0, 0, 700, 700]);
+        dialog.dialog = true;
+        for i in 0..60 {
+            let mut row = node("row", &format!("file {i}"), APP, [10, 10 + i, 600, 1]);
+            for (k, x) in ["Name", "Date", "Size"].iter().zip([10, 200, 400]) {
+                row.children.push(node("field", &format!("{k} {i}"), APP, [x, 10 + i, 100, 1]));
+            }
+            dialog.children.push(row);
+        }
+        dialog.children.push(node("field", "File name:", APP, [100, 620, 300, 20]));
+        dialog.children.push(node("button", "Open", APP, [500, 660, 80, 20]));
+        let mut main = node("window", "Sheet", APP, [0, 0, 900, 900]);
+        for i in 0..100 {
+            main.children.push(node("button", &format!("tool {i}"), APP, [i * 5, 1, 4, 4]));
+        }
+        // The owner lists it again, without saying that it is a dialog.
+        let mut again = dialog.clone();
+        again.dialog = false;
+        main.children.push(again);
+        let (table, truncated) = element_table(&[dialog.clone(), main.clone()], APP, [1000, 1000]);
+        assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
+        let named = |t: &str| table.iter().filter(|e| e.title.as_deref() == Some(t)).count();
+        assert_eq!((named("File name:"), named("Open"), named("file 59")), (1, 1, 1));
+        // Whichever copy is read first, the dialog's text stays on its button.
+        main.children.truncate(0);
+        main.children.push(dialog.children.last().unwrap().clone());
+        let (table, _) = element_table(&[main, dialog], APP, [1000, 1000]);
+        let open = table.iter().find(|e| e.title.as_deref() == Some("Open")).unwrap();
+        assert!(open.dialog.is_some());
     }
 
     #[test]

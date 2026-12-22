@@ -23,3 +23,16 @@ def test_the_app_changes_only_to_one_the_user_ticked():
     assert brain.usable_apps() == ("chrome", ["EXCEL"])
     s.apps = []
     assert brain.usable_apps() is None
+
+
+def test_nothing_is_typed_after_a_cell_that_was_not_reached():
+    """A dialog was open: "TOTAL" went into its drop-down."""
+    import test_brain
+
+    brain, _provider, backend, *_ = test_brain.make('cell A8\ntype "TOTAL"\npress return\n', max_turns=1)
+    import asyncio
+
+    asyncio.run(brain.run("add the total"))
+    assert not backend.posted
+    assert any("skipped: cell A8 did not get there" in line for line in brain.confirmed)
+    assert any("spreadsheet in front" in line for line in brain.feedback)

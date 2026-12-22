@@ -149,3 +149,11 @@ def test_the_same_list_page_for_each_row_is_not_going_in_circles():
 def test_a_report_keeps_the_users_real_values():
     # The rule for copies of a page ("made-up samples") once covered reports too.
     assert "has the real values" in files.SYSTEM and "made-up" in files.SYSTEM
+
+
+def test_a_table_with_accents_says_its_encoding(tmp_path):
+    """LibreOffice read "Peña" as another alphabet, and so does Excel."""
+    for name, text, marked in [("a.csv", "Peña,1\n", True), ("b.csv", "Ruiz,1\n", False), ("c.html", "Peña", False)]:
+        for given in (text, "\ufeff" + text):  # a planner that copies the mark back
+            files.save(tmp_path, tmp_path / name, given)
+            assert (tmp_path / name).read_bytes() == (b"\xef\xbb\xbf" if marked else b"") + text.encode()

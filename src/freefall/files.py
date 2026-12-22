@@ -172,7 +172,7 @@ class FileMaker:
         path = place(self.root, name)
         if self._asked.get(name) == what and path.exists():
             raise FileError(f"that same file is already made: {path}. Write what to change, or go on")
-        old = path.read_text("utf-8", "replace") if path.is_file() else None
+        old = path.read_text("utf-8-sig", "replace") if path.is_file() else None
         if old is not None and len(old) > MAX_SHOWN:
             raise FileError("that file is too long to rewrite: make another one")
         if path.suffix[1:].lower() not in DRAWN:
@@ -236,6 +236,10 @@ def save(root: Path, path: Path, text: str) -> Path | None:
         kept.parent.mkdir(parents=True, exist_ok=True)
         kept.write_bytes(path.read_bytes())
     part = path.with_name(path.name + ".part")
-    part.write_text(text, encoding="utf-8", newline="\n")
+    text = text.removeprefix("\ufeff")
+    # Without the mark, Excel and LibreOffice guess another alphabet for a
+    # table with accents ("Peña" came out broken).
+    marked = path.suffix.lower() in (".csv", ".tsv") and not text.isascii()
+    part.write_text(text, encoding="utf-8-sig" if marked else "utf-8", newline="\n")
     part.replace(path)
     return kept

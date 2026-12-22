@@ -16,6 +16,7 @@
 use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
@@ -28,6 +29,10 @@ use windows::Win32::UI::Accessibility::{
     UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId, UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CB_GETCURSEL, CBN_EDITCHANGE, CBN_EDITUPDATE, CBN_SELCHANGE, CBN_SELENDOK, EN_CHANGE, GetDlgCtrlID, GetParent,
+    GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COMMAND,
+};
 use windows::core::BSTR;
 
 use super::probe;
@@ -54,6 +59,18 @@ const _: () = {
 /// Bounds of one read, so a huge app cannot stall the session.
 const MAX_NODES: usize = 3000;
 const MAX_DEPTH: usize = 40;
+
+/// A press on something a dialog blocks, or that just closed, is for the
+/// planner to correct: as an unknown error it ended the whole task.
+fn act_error(e: windows::core::Error) -> String {
+    const NOT_ENABLED: u32 = 0x8004_0200; // UIA_E_ELEMENTNOTENABLED
+    const NOT_AVAILABLE: u32 = 0x8004_0201; // UIA_E_ELEMENTNOTAVAILABLE
+    match e.code().0 as u32 {
+        NOT_ENABLED => "element_disabled".into(),
+        NOT_AVAILABLE => "stale_target".into(),
+        _ => format!("uia: act: {e}"),
+    }
+}
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("uia: {what}: {e}")
@@ -239,6 +256,53 @@ fn choose(uia: &IUIAutomation, live: &IUIAutomationElement, before: &str, text: 
     Err("bad_command: the list did not take that text".into())
 }
 
+/// Tell the dialog around a classic Windows control that its value changed, as
+/// the control does when a person changes it. A value set through UI Automation
+/// does not: "Save as" showed the new name and type and saved over the old file.
+fn tell(live: &IUIAutomationElement, pid: u32) {
+    // SAFETY: plain query on a live element.
+    if let Ok(h) = unsafe { live.CurrentNativeWindowHandle() }
+        && !h.is_invalid()
+    {
+        tell_window(h, pid);
+    }
+}
+
+fn tell_window(h: HWND, pid: u32) {
+    // SAFETY: plain window queries; the messages carry no pointers.
+    let send = |to: HWND, m: u32, w: usize, l: isize| unsafe {
+        let mut out = 0usize;
+        let ok = SendMessageTimeoutW(to, m, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, 1000, Some(&mut out));
+        (ok.0 != 0).then_some(out)
+    };
+    let is = |h: HWND, class: &str| probe::class_name(h).eq_ignore_ascii_case(class);
+    let parent = |h: HWND| unsafe { GetParent(h) }.unwrap_or_default();
+    let (control, codes): (HWND, &[u32]) = if is(h, "Edit") && is(parent(h), "ComboBox") {
+        (parent(h), &[CBN_EDITUPDATE, CBN_EDITCHANGE])
+    } else if is(h, "Edit") {
+        (h, &[EN_CHANGE])
+    } else if !is(h, "ComboBox") {
+        return;
+    } else if send(h, CB_GETCURSEL, 0, 0).is_some_and(|i| i as i32 >= 0) {
+        (h, &[CBN_SELENDOK, CBN_SELCHANGE])
+    } else {
+        (h, &[CBN_EDITUPDATE, CBN_EDITCHANGE])
+    };
+    let to = parent(control);
+    let mut owner = 0;
+    // SAFETY: plain queries with a valid out pointer.
+    let id = unsafe {
+        GetWindowThreadProcessId(to, Some(&mut owner));
+        GetDlgCtrlID(control) as usize & 0xffff
+    };
+    if to.is_invalid() || owner != pid {
+        return;
+    }
+    for code in codes {
+        send(to, WM_COMMAND, (*code as usize) << 16 | id, control.0 as isize);
+    }
+}
+
 /// Open the list, press the option with that name, close it again.
 fn pick(uia: &IUIAutomation, live: &IUIAutomationElement, text: &str) -> windows::core::Result<bool> {
     // SAFETY: pattern calls on a live element of the target and its options.
@@ -370,13 +434,81 @@ impl Accessibility for WinAx {
                     .and_then(|p| p.SetValue(&BSTR::from(v.as_str()))),
             }
         }
-        .map_err(err("act"))?;
+        .map_err(act_error)?;
         if let (UiaAct::SetValue(_), AxAction::Insert(text) | AxAction::Replace(text)) = (&act, action)
             && e.control_type == uia::control::COMBO_BOX
             && !text.is_empty()
         {
             choose(&self.uia, &live, current.as_deref().unwrap_or_default(), text)?;
         }
+        if matches!(act, UiaAct::SetValue(_)) {
+            tell(&live, target.pid as u32);
+        }
         Ok(act.via())
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    #[test]
+    fn a_blocked_or_closed_element_is_not_the_end_of_the_task() {
+        let of = |code: u32| act_error(windows::core::Error::from_hresult(windows::core::HRESULT(code as i32)));
+        assert_eq!(of(0x8004_0200), "element_disabled");
+        assert_eq!(of(0x8004_0201), "stale_target");
+        assert!(of(0x8000_4005).starts_with("uia: act: "));
+    }
+
+    use std::cell::RefCell;
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::{PCWSTR, w};
+
+    thread_local! {
+        static HEARD: RefCell<Vec<(u32, u32)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "system" fn parent(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if m == WM_COMMAND {
+            HEARD.with_borrow_mut(|v| v.push((w.0 as u32 & 0xffff, w.0 as u32 >> 16)));
+        }
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+
+    /// Hidden windows with the real Windows controls of a "Save as" dialog.
+    #[test]
+    fn a_dialog_hears_of_a_new_name_and_a_new_type() {
+        unsafe {
+            let class = w!("FreefallNoticeTest");
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(parent), lpszClassName: class, ..Default::default() });
+            let make = |class: PCWSTR, style: u32, to: Option<HWND>, id: isize| {
+                let menu = (id != 0).then_some(HMENU(id as *mut _));
+                let style = WINDOW_STYLE(style);
+                CreateWindowExW(Default::default(), class, w!(""), style, 0, 0, 200, 200, to, menu, None, None).unwrap()
+            };
+            let top = make(class, 0, None, 0);
+            let kind = make(w!("COMBOBOX"), WS_CHILD.0 | CBS_DROPDOWNLIST as u32, Some(top), 7);
+            let name = make(w!("COMBOBOX"), WS_CHILD.0 | CBS_DROPDOWN as u32, Some(top), 8);
+            let plain = make(w!("EDIT"), WS_CHILD.0, Some(top), 9);
+            let text = LPARAM(w!("Excel 2007").0 as isize);
+            SendMessageW(kind, CB_ADDSTRING, None, Some(text));
+            SendMessageW(kind, CB_SETCURSEL, Some(WPARAM(0)), None);
+            let heard = |h: HWND, pid: u32| {
+                HEARD.with_borrow_mut(Vec::clear);
+                tell_window(h, pid);
+                HEARD.with_borrow(Vec::clone)
+            };
+            let me = GetCurrentProcessId();
+            assert_eq!(heard(kind, me), [(7, CBN_SELENDOK), (7, CBN_SELCHANGE)]);
+            let edit = GetWindow(name, GW_CHILD).unwrap();
+            assert_eq!(heard(edit, me), [(8, CBN_EDITUPDATE), (8, CBN_EDITCHANGE)]);
+            assert_eq!(heard(name, me), [(8, CBN_EDITUPDATE), (8, CBN_EDITCHANGE)]);
+            assert_eq!(heard(plain, me), [(9, EN_CHANGE)]);
+            assert_eq!(heard(top, me), [], "only for the classic controls");
+            assert_eq!(heard(kind, me + 1), [], "never to another program");
+            DestroyWindow(top).unwrap();
+        }
     }
 }
