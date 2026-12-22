@@ -83,6 +83,13 @@ pub fn brain_command(python: &Path, addr: SocketAddr, token: &str, setup: &Model
     for (name, value) in &setup.keys {
         cmd.env(name, value);
     }
+    // The window is for whole tasks: more turns and time than the brain's
+    // defaults, unless the user set their own.
+    for (name, value) in [("FREEFALL_ACTING_TURNS", "40"), ("FREEFALL_MAX_SECONDS", "900")] {
+        if std::env::var_os(name).is_none() {
+            cmd.env(name, value);
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -172,6 +179,7 @@ fn session_thread(spec: SessionSpec, rx: mpsc::Receiver<AgentCommand>, mut emit:
         cfg.confirmations = spec.confirmations;
         // Full screen: the frontmost app's elements go with each frame.
         cfg.front_elements = true;
+        cfg.draw = true;
         let setup = Setup {
             brain_url: spec.brain_url.clone(),
             cfg,

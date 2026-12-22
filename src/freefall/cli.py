@@ -1447,6 +1447,15 @@ def cmd_models(args) -> int:
     return 0
 
 
+def cmd_clone(args) -> int:
+    from . import clone
+
+    if not args.reference and not args.url:
+        print("error: give --reference or --url", file=sys.stderr)
+        return 2
+    return clone.main(args, _config_from_args(args))
+
+
 # ------------------------------------------------------------------------ main
 STT_LANGUAGE_HELP = (
     "spoken language as an ISO 639-1 code (es, fr, de, pt-BR, ar, hi, zh, ja, ko, ru ...) "
@@ -1538,6 +1547,17 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--json", action="store_true", help="machine-readable output (for the app's model picker)")
     m.add_argument("--refresh", action="store_true", help="fetch now instead of using the cache (24 h)")
     m.set_defaults(func=cmd_models)
+
+    cl = sub.add_parser("clone", help="rebuild an app or web page from its pictures as a local, offline app")
+    cl.add_argument("--config", help="TOML config path")
+    cl.add_argument("--provider", help="vendor:model that reads images (default: the configured planner)")
+    cl.add_argument("--name", required=True, help="what the copy is called")
+    cl.add_argument("--reference", help="folder with screenshots (*.png, *.jpg) and an optional controls.txt")
+    cl.add_argument("--url", help="a public web page to look at (opened without your sign-ins)")
+    cl.add_argument("--request", default="", help="what matters in the copy")
+    cl.add_argument("--rounds", type=int, default=2, choices=range(0, 6), help="times it checks and corrects itself")
+    cl.add_argument("--out", required=True, help="folder for index.html")
+    cl.set_defaults(func=cmd_clone)
 
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")

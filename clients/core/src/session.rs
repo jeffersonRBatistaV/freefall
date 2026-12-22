@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
+use crate::drawing::{self, Drawing};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
@@ -44,6 +45,8 @@ pub struct ClientConfig {
     /// on listed elements instead of guessing pixels. Only elements the
     /// frame already shows are listed.
     pub front_elements: bool,
+    /// The app shows drawings on an overlay (capability `draw`).
+    pub draw: bool,
 }
 
 impl ClientConfig {
@@ -58,6 +61,7 @@ impl ClientConfig {
             owner_token: None,
             confirmations: true,
             front_elements: false,
+            draw: false,
         }
     }
 }
@@ -167,8 +171,25 @@ pub struct Client<T: Transport> {
     pub pending_confirms: Vec<ConfirmRequest>,
     /// Sequence number of the next push-to-talk audio chunk.
     audio_seq: u32,
+    /// Drawings for the app's overlay, oldest first.
+    pub drawn: Vec<Drawing>,
+    /// Password fields on screen at the last frame, in global pixels: no
+    /// drawing covers one. Only their frames are kept.
+    secure: Vec<[f64; 4]>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
+}
+
+fn secure_rects(nodes: &[privacy::AxNode], map: &Mapping, out: &mut Vec<[f64; 4]>) {
+    let (sx, sy) = (map.region[2] / map.frame[0] as f64, map.region[3] / map.frame[1] as f64);
+    for n in nodes {
+        if n.secure {
+            let [x, y, w, h] = n.rect.map(|v| v as f64);
+            out.push([map.region[0] + x * sx, map.region[1] + y * sy, w * sx, h * sy]);
+        } else {
+            secure_rects(&n.children, map, out);
+        }
+    }
 }
 
 impl<T: Transport> Client<T> {
@@ -199,6 +220,8 @@ impl<T: Transport> Client<T> {
             results: Vec::new(),
             pending_confirms: Vec::new(),
             audio_seq: 0,
+            drawn: Vec::new(),
+            secure: Vec::new(),
             refusals: Vec::new(),
         }
     }
@@ -252,6 +275,12 @@ impl<T: Transport> Client<T> {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         } else if self.front_elements_on() {
             capabilities.push(FRONT_ELEMENTS.to_string());
+        }
+        if self.cfg.draw {
+            capabilities.push(drawing::DRAW.to_string());
+        }
+        if self.b.launcher.is_some() {
+            capabilities.push(crate::protocol::OPEN_APPS.to_string());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -465,6 +494,8 @@ impl<T: Transport> Client<T> {
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
+        self.secure.clear();
+        secure_rects(&tree, &Mapping { region, frame: size }, &mut self.secure);
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size, target))
             && let Some((table, _, _)) = self.tables.back()
@@ -642,6 +673,9 @@ impl<T: Transport> Client<T> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
         }
+        if drawing::is_drawing(&c.line) {
+            return self.draw(c);
+        }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
@@ -747,10 +781,35 @@ impl<T: Transport> Client<T> {
         Ok(strongest)
     }
 
+    /// A drawing line: checked and queued for the app's overlay. No input.
+    fn draw(&mut self, c: &WireCommand) -> Result<Value, String> {
+        if !self.cfg.draw {
+            return Ok(json!({ "via": "noop" }));
+        }
+        let sketch = drawing::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+        let map = self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let at = match (sketch.element, &c.element) {
+            (Some(n), Some(r)) if r.n == n => self
+                .tables
+                .iter()
+                .find(|(t, _, _)| *t == r.table)
+                .and_then(|(_, els, _)| els.iter().find(|e| e.n == Some(n)))
+                .map(|e| [e.x, e.y, e.w, e.h]),
+            _ => None,
+        };
+        let d = sketch.place(&map, at)?;
+        if drawing::covers(&d, &self.secure) {
+            return Err("draw_secure_field".into());
+        }
+        self.drawn.push(d);
+        Ok(json!({ "via": "overlay" }))
+    }
+
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it. A client
+    /// without a launcher says so instead of acknowledging it.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -760,7 +819,16 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        let forward = self.cfg.mode == Mode::Drive;
+        let Some(launcher) = self.b.launcher.as_mut() else {
+            return Err("bad_command: this client cannot open apps or folders yet".into());
+        };
+        let opened = launcher.open(name, forward)?;
+        let mut observed = json!({ "via": "launch", "open": opened.kind });
+        if let Some(app) = opened.app {
+            observed["opened_app"] = json!(app);
+        }
+        Ok(observed)
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

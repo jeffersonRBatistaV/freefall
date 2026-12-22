@@ -101,6 +101,9 @@ pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
 /// A full-screen client that lists the frontmost app's elements with each
 /// frame (only what the frame shows): the brain then takes its tables.
 pub const FRONT_ELEMENTS: &str = "ax.elements.front";
+/// The client runs `open "name"` (apps, folders, links): the planner's prompt
+/// lists the command.
+pub const OPEN_APPS: &str = "open.apps";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]

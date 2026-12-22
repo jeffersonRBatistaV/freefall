@@ -130,6 +130,21 @@ SYSTEM_PROMPT = _platform_prompt()
 _MAC_SPOTLIGHT_LINE = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps."""
 _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Safari", open "TextEdit", open "Downloads"). Never use Spotlight (cmd+space) or cmd+tab for that: system-wide shortcuts do not reach the app you are working in.
 - Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document."""
+_WINDOWS_START_LINE = """- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."""
+_WINDOWS_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Chrome", open "Downloads"); for a web page write open "https://...". Prefer it to the Start menu, the taskbar and alt+tab.
+- Inside a browser ctrl+l focuses the address bar and ctrl+t opens a new tab."""
+OPEN_COMMAND_LINE_WINDOWS = (
+    'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
+    'open "Name"               (open an app or folder, or switch to an app: open "Notepad")\n'
+)
+# A session with a long turn limit (Config.acting_turns).
+LONG_TASK_TURNS = 20
+LONG_TASK_HINT = (
+    "This session allows long tasks. When the task has several parts, start with one line "
+    'note "Plan: 1 ...; 2 ...; 3 ..." and, each time a part is finished and visible on screen, note "Done: part N, '
+    '<what matters later>". Keep facts you will need after leaving a page (names, prices, addresses) in notes: you '
+    "only see the current screen. Work through every part before you write done. If one way fails twice, try another."
+)
 OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
     'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
@@ -261,11 +276,15 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    can_open: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
     app_client: the Freefall app executes the lines (it has `open "Name"`):
     on macOS the prompt lists it and stops suggesting Spotlight.
+
+    can_open: the client said it runs `open "Name"` (capability
+    `open.apps`): on Windows the prompt lists it and prefers it to Start.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
@@ -285,6 +304,10 @@ def system_prompt(
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
+        )
+    if can_open and not guide and platform == "windows":
+        prompt = prompt.replace(_WINDOWS_START_LINE, _WINDOWS_OPEN_LINES).replace(
+            "wait MS ", OPEN_COMMAND_LINE_WINDOWS + "wait MS ", 1
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")

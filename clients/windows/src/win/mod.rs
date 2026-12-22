@@ -5,6 +5,7 @@ pub mod ax;
 pub mod capture;
 pub mod input;
 pub mod jpeg;
+pub mod launch;
 pub mod mic;
 pub mod monitor;
 pub mod probe;
@@ -52,6 +53,7 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         ax: Box::new(ax::WinAx::new(background)?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
+        launcher: Some(Box::new(launch::WinLauncher)),
     })
 }
 

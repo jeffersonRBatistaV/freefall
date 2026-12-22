@@ -204,6 +204,10 @@ class Config:
     # run), DEFAULT_MAX_TURNS otherwise. Any other value, from the config
     # file, FREEFALL_MAX_TURNS or --max-turns, is used in every mode.
     max_turns: int = 0
+    # Long tasks: the turn limit in Background and Drive when max_turns is not
+    # set. 0: the mode's default. The Windows app sets it
+    # (FREEFALL_ACTING_TURNS) with a longer max_seconds.
+    acting_turns: int = 0
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
@@ -357,6 +361,8 @@ class Config:
         turns than the other modes."""
         if self.max_turns > 0:
             return self.max_turns
+        if self.acting_turns > 0 and mode in ("background", "drive"):
+            return self.acting_turns
         return DRIVE_MAX_TURNS if mode == "drive" else DEFAULT_MAX_TURNS
 
     def public_dict(self) -> dict[str, Any]:
@@ -599,6 +605,8 @@ def load_config(
         raise ConfigError(
             f"ring_size must be between 1 and {sys.maxsize} (check FREEFALL_RING_SIZE or the config file)"
         )
+    if cfg.acting_turns < 0:
+        raise ConfigError("acting_turns must be 0 (the mode's default) or more (check FREEFALL_ACTING_TURNS)")
     if cfg.max_turns < 0:
         raise ConfigError(
             "max_turns must be 0 (the mode's default) or more "

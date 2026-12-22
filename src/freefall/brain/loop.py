@@ -210,6 +210,8 @@ class BrainConfig:
     draw_visible: bool = False
     # The Freefall app client runs the lines: it can `open "Name"` (prompt.py).
     app_client: bool = False
+    # The client said it runs `open "Name"` (capability `open.apps`).
+    can_open: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
     # (Spotlight, Start, the app switcher) never reach the system. They are
     # refused here with feedback, and the rest of that turn is skipped: its
@@ -529,6 +531,7 @@ class Brain:
         # writing the same batch again is held back once: live, deepseek-flash
         # saw "Display is 250" after ÷ 4 = and pressed ÷ 4 = twice more.
         self._effective: list[str] = []
+        self._steers = 0  # messages the user sent while the task ran (steer)
         self._double_holds = 0  # turns in a row that only tried that batch again
         self._double_blocked: list[str] = []
 
@@ -585,6 +588,21 @@ class Brain:
             if text.strip() != self.task.strip():
                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
                 self.task = text
+
+    def steer(self, text: str) -> None:
+        """The user wrote or said something while this task runs: it becomes
+        part of the task, the rest of the current reply never runs, and the
+        next turn plans with it. Only the user's own words may come here:
+        they count as the user's request everywhere the task text does."""
+        text = " ".join(text.split())
+        self.task = f"{self.task}\nThen, while you worked, the user said (the latest wins): {text}"
+        self.feedback.append(f"The user just said: {text!r}. Change what you are doing to follow it.")
+        self._steers += 1
+        self._done_summary = None
+        # A step the user now asks for again is not a mistaken repeat.
+        self._effective, self._prev_actions = [], []
+        self._repeat_streak = self._double_holds = 0
+        self._log("steer")
 
     def _cursor_px(self, frame: Frame) -> tuple[int, int] | None:
         if not self.cursor or frame.display is None:
@@ -736,7 +754,9 @@ class Brain:
                     self._finish_timing(timing)
                     return
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
-                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
+                can_open = self.cfg.can_open or (
+                    self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
+                )
                 how = (
                     'To launch or switch to an app write open "App Name".'
                     if can_open
@@ -1803,6 +1823,7 @@ class Brain:
             platform=self.cfg.platform,
             language=self.cfg.language,
             app_client=self.cfg.app_client,
+            can_open=self.cfg.can_open,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
@@ -1821,6 +1842,7 @@ class Brain:
             elements=len(table) if table else 0,
         )
 
+        steers = self._steers
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
@@ -1834,6 +1856,10 @@ class Brain:
                 cmd, timing, assessment, plan = item
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
+                if self._steers != steers:
+                    self._not_run(cmd)  # planned before the user changed direction
+                    assessment.cancel()
+                    continue
                 await self._dispatch(cmd, timing, frame, assessment, plan)
                 if self.killswitch.stopped or timing.extra.get("skipped"):
                     continue  # the lines left in the queue are skipped as interrupted
@@ -1910,7 +1936,7 @@ class Brain:
         try:
             async for raw_chunk in stream:
                 now = self.clock.now()
-                if self.killswitch.stopped or self.interrupted.is_set():
+                if self.killswitch.stopped or self.interrupted.is_set() or self._steers != steers:
                     stopped = True
                     break
                 # Each part of the reply once, in order: a repeated or
@@ -2071,9 +2097,9 @@ class Brain:
             self._double_holds += 1
             if self._double_holds >= 2 and len(self._double_blocked) == len(acts):
                 result.status = "stuck"
-                result.error = (
-                    "did not repeat actions that already ran: " + "; ".join(self._double_blocked)
-                )[:300]
+                # Shown and logged: never the typed text.
+                shown = ("type [redacted]" if re.match(r"(?i)(type|write)\b", a) else a for a in self._double_blocked)
+                result.error = ("did not repeat actions that already ran: " + "; ".join(shown))[:300]
                 return True
             self.feedback.append(
                 "You wrote again the same actions that already ran last turn: " + "; ".join(self._double_blocked)
@@ -2435,6 +2461,7 @@ class Brain:
                 self.print(f"stopped: {result.error}")
                 break
             turn += 1
+            steers = self._steers
             early = None
             if (
                 self._turn_mutated
@@ -2468,6 +2495,8 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
+                if self._steers != steers:
+                    p = None  # judged before the user added to the task
                 if p is not None and p >= self.cfg.early_done_threshold:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
@@ -2535,6 +2564,11 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self._steers != steers:
+                # The user spoke during this turn: plan again with it.
+                self._done_summary = None
+                await self._settle()
+                continue
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
@@ -2573,6 +2607,9 @@ class Brain:
                     break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
+                if self._steers != steers and turn < self.cfg.max_turns:
+                    self._done_summary = None  # the user added to the task while it was judged
+                    continue
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
                     result.status, result.summary = "unverified", summary

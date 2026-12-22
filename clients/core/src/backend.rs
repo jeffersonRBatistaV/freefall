@@ -83,10 +83,30 @@ pub trait Input {
     }
 }
 
+/// What an `open "..."` line opened.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opened {
+    /// `observed.open`: app, folder, url or draft.
+    pub kind: &'static str,
+    /// The app's display name, when an app was opened or brought forward.
+    pub app: Option<String>,
+}
+
+/// `open "name"`: start or switch to an app, open a folder, a web page or a
+/// mail draft. Never runs a program by path or passes arguments.
+pub trait Launcher {
+    /// `forward`: Drive mode, where the app comes to the front. Errors start
+    /// with the code the brain knows (open_not_found, open_scheme_refused,
+    /// open_invalid_url).
+    fn open(&mut self, name: &str, forward: bool) -> Result<Opened, String>;
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    /// None: this client cannot open apps or folders yet.
+    pub launcher: Option<Box<dyn Launcher>>,
 }

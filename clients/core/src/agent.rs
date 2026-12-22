@@ -80,6 +80,9 @@ pub enum Event {
         x: Option<f64>,
         y: Option<f64>,
     },
+    /// A drawing for the overlay, in global pixels (an `answer` is for the
+    /// panel).
+    Draw { drawing: crate::drawing::Drawing },
     /// The result of a planned command.
     Result {
         cmd_id: String,
@@ -437,6 +440,9 @@ impl<T: Transport> Session<T> {
             });
         }
         self.results_seen = self.c.results.len();
+        for drawing in self.c.drawn.drain(..) {
+            emit(Event::Draw { drawing });
+        }
         // pending_confirms shrinks when answered: announce only new ones.
         let pending = &self.c.pending_confirms;
         if pending.len() > self.confirms_seen {

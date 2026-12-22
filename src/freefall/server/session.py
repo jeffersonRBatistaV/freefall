@@ -24,7 +24,7 @@ from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
-from ..brain.prompt import BACKGROUND_HINT
+from ..brain.prompt import BACKGROUND_HINT, LONG_TASK_HINT, LONG_TASK_TURNS
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
@@ -674,7 +674,7 @@ class Session:
                 await self.stop()
                 return
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                await self.request_task(text)  # spoken by the user
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -811,7 +811,10 @@ class Session:
                     self.request_pointer = _point(d.get("pointer"))
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
-                    await self.start(d["text"], user=not replay)
+                    if replay:
+                        await self.start(d["text"], user=False)
+                    else:
+                        await self.request_task(d["text"])
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -1032,6 +1035,7 @@ class Session:
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
+                can_open=not self.local and "open.apps" in self.capabilities,
                 background=self.mode == "background",
                 private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Drawing is a client feature: only a client that says it
@@ -1042,6 +1046,8 @@ class Session:
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
+        if planning and self.mode in ("background", "drive") and cfg.turns_for(self.mode) >= LONG_TASK_TURNS:
+            b.hints.append(LONG_TASK_HINT)
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []
@@ -1102,6 +1108,29 @@ class Session:
         if vendor is not None and self.cfg.api_key(vendor) is None:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
+
+    async def request_task(self, text):
+        """The user typed or said something. While a task of theirs is being
+        planned it steers that task ("no, the other one") or stops it
+        ("stop"); otherwise it starts one."""
+        b = self.planning
+        if (
+            b is None
+            or not text.strip()
+            or b.cfg.guide
+            or self.stopping
+            or self.current not in self.user_tasks
+            or routines.match(self.routines, text)
+        ):
+            await self.start(text, user=True)
+            return
+        if is_stop(text):
+            await self.stop()
+            return
+        b.steer(text)
+        # A recorded routine must be exactly the request the user made.
+        b.recording = None
+        await self.label("Thinking")
 
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
         """user=True only for tasks the user started in the app (typed, spoken,

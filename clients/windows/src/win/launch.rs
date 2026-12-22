@@ -1,0 +1,141 @@
+//! `open "name"` on Windows: an app from the Start menu's list, one of the
+//! user's folders, a web page or a mail draft. Nothing is opened by path and
+//! no arguments are passed.
+
+use freefall_client_core::backend::{Launcher, Opened};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::{
+    BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, SIGDN, SIGDN_NORMALDISPLAY,
+    SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    IsIconic, SW_RESTORE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+};
+use windows::core::{HSTRING, PCWSTR, w};
+
+use super::probe;
+use crate::launch_names::{self, App};
+
+pub struct WinLauncher;
+
+fn text(item: &IShellItem, form: SIGDN) -> Option<String> {
+    // SAFETY: GetDisplayName returns a string this frees once.
+    unsafe {
+        let p = item.GetDisplayName(form).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+/// The Start menu's app list (Store and desktop apps).
+pub fn installed() -> Result<Vec<App>, String> {
+    let mut out = Vec::new();
+    // SAFETY: COM is initialized on this thread (win::init); every interface
+    // is released by its wrapper.
+    unsafe {
+        let folder: IShellItem = SHCreateItemFromParsingName(w!("shell:AppsFolder"), None)
+            .map_err(|e| format!("open_not_found: the app list could not be read: {e}"))?;
+        let items: IEnumShellItems = folder
+            .BindToHandler(None, &BHID_EnumItems)
+            .map_err(|e| format!("open_not_found: the app list could not be read: {e}"))?;
+        loop {
+            let mut one = [None];
+            if items.Next(&mut one, None).is_err() {
+                break;
+            }
+            let Some(item) = one[0].take() else { break };
+            if let (Some(name), Some(id)) = (text(&item, SIGDN_NORMALDISPLAY), text(&item, SIGDN_PARENTRELATIVEPARSING)) {
+                out.push(App { name, id });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn shell_open(target: &str, forward: bool) -> Result<(), String> {
+    let target = HSTRING::from(target);
+    let show = if forward { SW_SHOWNORMAL } else { SW_SHOWNOACTIVATE };
+    // SAFETY: the strings outlive the call; no parameters are passed.
+    let r = unsafe { ShellExecuteW(None, w!("open"), &target, PCWSTR::null(), PCWSTR::null(), show) };
+    if r.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("open_not_found: Windows could not open it (code {})", r.0 as isize))
+    }
+}
+
+/// Bring a window of an app that already runs to the front, by executable
+/// name or window title.
+fn switch_to(name: &str) -> bool {
+    let want = name.trim().to_lowercase();
+    let want = want.trim_end_matches(".exe");
+    let own = std::process::id();
+    for w in probe::raw_windows() {
+        if !w.visible || w.cloaked || w.tool || w.pid == own {
+            continue;
+        }
+        let title = probe::title(w.hwnd).to_lowercase();
+        if title.trim().is_empty() {
+            continue;
+        }
+        let stem = probe::image_path(w.pid)
+            .and_then(|p| std::path::Path::new(&p).file_stem().map(|s| s.to_string_lossy().to_lowercase()))
+            .unwrap_or_default();
+        // "Document - Word": an app's name ends its title.
+        if stem != want && title != want && !title.ends_with(&format!("- {want}")) {
+            continue;
+        }
+        let h = probe::hwnd(w.hwnd);
+        // SAFETY: a stale handle makes these calls fail, nothing else.
+        unsafe {
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            if SetForegroundWindow(h).as_bool() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+impl Launcher for WinLauncher {
+    fn open(&mut self, name: &str, forward: bool) -> Result<Opened, String> {
+        if let Some(kind) = launch_names::link(name)? {
+            shell_open(name.trim(), forward)?;
+            return Ok(Opened { kind, app: None });
+        }
+        if let Some(folder) = launch_names::folder(name) {
+            shell_open(folder, forward)?;
+            return Ok(Opened { kind: "folder", app: None });
+        }
+        if forward && switch_to(name) {
+            return Ok(Opened { kind: "app", app: Some(name.trim().into()) });
+        }
+        let apps = installed()?;
+        let app = launch_names::pick(&apps, name)?;
+        // An app that runs under its translated name.
+        if !(forward && switch_to(&app.name)) {
+            shell_open(&format!("shell:AppsFolder\\{}", app.id), forward)?;
+        }
+        Ok(Opened { kind: "app", app: Some(app.name.clone()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads the real app list; opens nothing.
+    #[test]
+    fn the_start_menu_list_can_be_read() {
+        crate::win::init().unwrap();
+        let apps = installed().unwrap();
+        assert!(!apps.is_empty());
+        assert!(apps.iter().all(|a| !a.id.is_empty()));
+        for n in ["Calculator", "Notepad"] {
+            println!("{n}: {:?}", launch_names::pick(&apps, n));
+        }
+    }
+}
