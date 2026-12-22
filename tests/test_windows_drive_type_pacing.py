@@ -141,7 +141,7 @@ def test_the_task_stops_when_the_model_keeps_sending_long_lines(monkeypatch):
     over = f'type "{"a" * 1_001}"\n'
     result, brain, sent = _run(_session(monkeypatch), [over] * 6, task="paste the essay")
     assert sent == []
-    assert brain.killswitch.stopped and result.status == "stopped"
+    assert result.status == "stuck" and "nothing ran" in (result.error or "") and result.turns == 3, result
 
 
 def test_live_and_mcp_act_refuse_the_line_before_it_gets_a_command_id(monkeypatch):

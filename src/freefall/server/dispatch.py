@@ -528,8 +528,8 @@ class SessionBrain(Brain):
         status, error = result.status, result.error
         if not super()._after_repeat(changes0, result):
             return False
-        if self._last_chance:
-            return True
+        if self._last_chance or not self._acted_last:
+            return True  # nothing ran (refused lines only): there is no work to look over
         # One turn to say what the screen shows: the work was often done and
         # the run still ended as stuck, with nothing told to the user.
         self._last_chance = True
