@@ -984,6 +984,16 @@ class Session:
         """Frames show only the target app's windows (Private mode)."""
         return bool(self.target_app) and self.capture_mode == "app" and not self.local
 
+    def native_pointer(self, spec):
+        """The planner's own model, when it is one that points better than it
+        writes coordinates. It gets the frames the planner already gets."""
+        from ..point import native
+
+        if not native.supports(spec or ""):
+            return None
+        # Its own connection: a point is asked while the planner still streams.
+        return native.NativePointer(get_provider(spec, self.cfg))
+
     def pointer(self):
         """The pointer lane, only for a remote client capturing one target app
         (Private mode). Screen capture and local sessions never get one.
@@ -1017,7 +1027,7 @@ class Session:
             tasks=self.tasks,
             gate=WireGate(self, decision),
             printer=lambda _: None,
-            pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
+            pointer=None if guide else self.pointer() or self.native_pointer(provider or cfg.provider),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.element_tables else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,

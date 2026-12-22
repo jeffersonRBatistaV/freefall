@@ -5,7 +5,7 @@
 //! capture unless the user picks Private mode, confirmations denied by a
 //! client without UI, Esc twice stops everything.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -106,6 +106,10 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 /// made on: kept long enough for a slow model and the lines it wrote.
 const KEEP_FRAMES: usize = 120;
 const KEEP_TABLES: usize = 120;
+/// Role, title, label, placeholder, id, and which one of those that are alike.
+type ElementKey = (String, Option<String>, Option<String>, Option<String>, Option<String>, u32);
+/// Then numbering starts again (a page with a clock names a new text a second).
+const MAX_NUMBERS: usize = 5000;
 
 const POINTER_REFUSAL_HINT: &str =
     "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
@@ -153,6 +157,9 @@ pub struct Client<T: Transport> {
     /// Element tables sent, with the app instance each one lists.
     tables: VecDeque<(String, Vec<AxElement>, TargetBinding)>,
     last_table: Option<(Vec<AxElement>, [u32; 2], TargetBinding)>,
+    /// The number each element of the target got the first time it was listed.
+    numbers: HashMap<ElementKey, u32>,
+    numbered: Option<TargetBinding>,
     table_serial: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
@@ -218,6 +225,8 @@ impl<T: Transport> Client<T> {
             guard,
             tables: VecDeque::new(),
             last_table: None,
+            numbers: HashMap::new(),
+            numbered: None,
             table_serial: 0,
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
@@ -521,7 +530,8 @@ impl<T: Transport> Client<T> {
         let tree = self.b.ax.tree(target, region, size)?;
         self.secure.clear();
         secure_rects(&tree, &Mapping { region, frame: size }, &mut self.secure);
-        let (elements, truncated) = privacy::element_table(&tree, target, size);
+        let (mut elements, truncated) = privacy::element_table(&tree, target, size);
+        self.number(&mut elements, target);
         if self.last_table.as_ref() == Some(&(elements.clone(), size, target))
             && let Some((table, _, _)) = self.tables.back()
         {
@@ -952,6 +962,25 @@ impl<T: Transport> Client<T> {
             }
         }
         self.set_field(target, field, AxAction::Insert(text.to_string()))
+    }
+
+    /// One number per element for the whole session. Numbered by place, "#46"
+    /// was Next on one page and Previous on the following one: models reuse
+    /// the number they remember.
+    fn number(&mut self, elements: &mut [AxElement], target: TargetBinding) {
+        if self.numbered != Some(target) || self.numbers.len() > MAX_NUMBERS {
+            self.numbered = Some(target);
+            self.numbers.clear();
+        }
+        let mut seen: HashMap<ElementKey, u32> = HashMap::new();
+        for e in elements {
+            let mut key = (e.role.clone(), e.title.clone(), e.label.clone(), e.placeholder.clone(), e.id.clone(), 0);
+            let nth = seen.entry(key.clone()).or_insert(0);
+            key.5 = *nth;
+            *nth += 1;
+            let next = self.numbers.len() as u32 + 1;
+            e.n = Some(*self.numbers.entry(key).or_insert(next));
+        }
     }
 
     /// The same field now; an error message above it may have moved it.

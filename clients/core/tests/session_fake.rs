@@ -267,6 +267,28 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
 }
 
 #[test]
+fn an_element_keeps_its_number_when_others_come_and_go() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    let mut number = |titles: &[&str], want: &str| {
+        *h.tree.borrow_mut() = titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| button(t, [100, 100 + 50 * i as i64, 80, 30], true))
+            .collect();
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        let table = brain.expect("ax.elements");
+        let e = table["elements"].as_array().unwrap().iter().find(|e| e["title"] == want).unwrap().clone();
+        e["n"].as_u64().unwrap()
+    };
+    let next = number(&["Next"], "Next");
+    assert_eq!(number(&["Previous", "Next"], "Next"), next);
+    assert_ne!(number(&["Previous"], "Previous"), next);
+    assert_eq!(number(&["Next", "Next"], "Next"), next, "the first of two alike");
+}
+
+#[test]
 fn a_capture_that_fails_for_a_moment_does_not_end_the_session() {
     let open = |failing| {
         let (client_end, brain_end) = mem_pair();

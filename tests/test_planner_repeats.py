@@ -171,3 +171,51 @@ def test_the_model_is_told_what_changed_and_when_it_goes_in_circles():
     for _ in range(5):
         Brain._note_screen_change(b, cart)
     assert b.feedback == []
+
+
+def _judging(reply, ran=('click #3 [button "Archive Olmos"] (ok)',)):
+    from types import SimpleNamespace
+
+    from freefall.server import dispatch
+
+    class Provider:
+        asked = []
+
+        async def stream(self, messages, *, images=(), max_tokens=0):
+            self.asked.append(messages[1].text if hasattr(messages[1], "text") else messages[1].content)
+            yield reply
+
+    b = dispatch.Brain.__new__(_server_brain())
+    frame = SimpleNamespace(seq=1, width=10, height=10)
+    vars(b).update(
+        cfg=SimpleNamespace(done_threshold=0.5), decider=SimpleNamespace(name="local"), confirmed=list(ran),
+        ring=SimpleNamespace(newest=lambda: frame), _judged=0, killswitch=SimpleNamespace(stopped=False),
+        elements=None, task="archive Olmos and Tapia", said=[], provider=Provider(), feedback=[], space="pixels",
+        _log=lambda *a, **k: None,
+    )
+    return b
+
+
+def _server_brain():
+    from freefall.brain.loop import Brain
+    from freefall.server import dispatch
+
+    return next(c for c in vars(dispatch).values() if isinstance(c, type) and issubclass(c, Brain) and c is not Brain)
+
+
+def test_a_done_is_judged_apart_when_no_fast_model_does(monkeypatch):
+    from freefall.brain.loop import Brain
+
+    async def rules(self, summary):
+        return 0.5
+
+    monkeypatch.setattr(Brain, "_verify_done", rules)
+    b = _judging("Olmos: yes. Tapia: never archived.\nNO: Tapia was not archived.")
+    assert asyncio.run(b._verify_done("both archived")) == 0.0
+    assert "Tapia was not archived" in b.feedback[0]
+    assert "Archive Olmos" in b.provider.asked[0]
+    b = _judging("Both lines ran.\nYES")
+    assert asyncio.run(b._verify_done("both archived")) == 0.5 and not b.feedback
+    # A question answered without acting needs no second look.
+    b = _judging("NO: whatever", ran=())
+    assert asyncio.run(b._verify_done("it is 5")) == 0.5
