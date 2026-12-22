@@ -25,7 +25,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
     UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
     UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
-    UIA_WindowIsModalPropertyId,
+    UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId, UIA_WindowIsModalPropertyId,
 };
 use windows::core::BSTR;
 
@@ -46,6 +46,8 @@ const _: () = {
     assert!(UIA_ClassNamePropertyId.0 == property::CLASS_NAME);
     assert!(UIA_WindowIsModalPropertyId.0 == property::WINDOW_IS_MODAL);
     assert!(UIA_IsDialogPropertyId.0 == property::IS_DIALOG);
+    assert!(UIA_SelectionItemIsSelectedPropertyId.0 == property::IS_SELECTED);
+    assert!(UIA_ToggleToggleStatePropertyId.0 == property::TOGGLE_STATE);
 };
 
 /// Bounds of one read, so a huge app cannot stall the session.
@@ -64,6 +66,14 @@ unsafe fn cached_bool(e: &IUIAutomationElement, id: i32) -> bool {
         .ok()
         .and_then(|v| bool::try_from(&v).ok())
         .unwrap_or(false)
+}
+
+/// A cached number property; None when the element does not have it.
+unsafe fn cached_i32(e: &IUIAutomationElement, id: i32) -> Option<i32> {
+    // SAFETY: a cached read on an element from this thread's UIA client.
+    // Without the default value an unsupported property is not a number.
+    let v = unsafe { e.GetCachedPropertyValueEx(UIA_PROPERTY_ID(id), true) }.ok()?;
+    i32::try_from(&v).ok()
 }
 
 pub struct WinAx {
@@ -86,7 +96,7 @@ impl WinAx {
             for id in property::CACHED {
                 cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
             }
-            for id in property::DIALOG {
+            for id in property::DIALOG.into_iter().chain(property::STATE) {
                 // An older system refuses IsDialog: the others still tell a dialog.
                 let _ = cache.AddProperty(UIA_PROPERTY_ID(id));
             }
@@ -138,6 +148,11 @@ impl WinAx {
                 && let Ok(v) = p.CurrentValue()
             {
                 out.value = Some(uia::clip_value(&v.to_string()));
+            }
+            if !is_password && !under_password && out.value.is_none() {
+                let toggle = cached_i32(e, property::TOGGLE_STATE);
+                let state = uia::state(control_type, toggle, cached_bool(e, property::IS_SELECTED));
+                out.value = state.map(Into::into);
             }
             if depth < MAX_DEPTH
                 && self.store.len() < MAX_NODES

@@ -103,6 +103,19 @@ class ElementTable:
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
 
+    def shown(self) -> frozenset[str]:
+        """What the elements say, without number or place: two equal ones are
+        the same screen."""
+        out = set()
+        for el in self.elements.values():
+            name, value = element_name(el), el.get("value")
+            if name or value:
+                s = f"{element_role(el)} {quote((name or '')[:MAX_TEXT])}"
+                if value and value != name:
+                    s += f" = {quote(value[:PROMPT_VALUE_CHARS])}"
+                out.add(s + (" (disabled)" if el.get("enabled") is False else ""))
+        return frozenset(out)
+
     def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS) -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`.
 
@@ -117,7 +130,9 @@ class ElementTable:
             name = element_name(el)
             line = f"#{n} {element_role(el)}"
             if name:
-                line += " " + quote(name[:PROMPT_VALUE_CHARS])
+                # A message is read whole: its end says what to correct.
+                shown = MAX_TEXT if element_role(el) == "text" else PROMPT_VALUE_CHARS
+                line += " " + quote(name[:shown])
             value = el.get("value")
             if value and value != name:
                 line += " = " + quote(value[:PROMPT_VALUE_CHARS])

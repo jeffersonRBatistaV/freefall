@@ -115,3 +115,52 @@ def test_typing_the_same_thing_in_a_cycle_stops():
     brain, _, _, _ = _live([one, two] * 10, max_turns=20)
     result = asyncio.run(brain.run("save the profile"))
     assert result.status == "stuck" and "same thing 5 times" in result.error and "5550" not in result.error
+
+
+def test_a_turn_that_only_starts_like_the_last_one_runs_whole():
+    # Live: the skipped click left the next text in another field.
+    brain, _, backend, _ = _live(["click 1 1\nclick 2 2\n", "click 1 1\nclick 3 3\n"], max_turns=2)
+    asyncio.run(brain.run("fill the form"))
+    assert _clicks(backend) == 4
+
+
+def test_inspect_looks_at_the_newest_picture():
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from freefall.brain.loop import Brain
+    from freefall.types import Frame
+
+    def picture(color):
+        buf = BytesIO()
+        Image.new("RGB", (100, 100), color).save(buf, "JPEG")
+        return Frame(jpeg=buf.getvalue(), width=100, height=100, t=1.0)
+
+    old, new = picture("red"), picture("blue")
+    brain = SimpleNamespace(ring=SimpleNamespace(newest=lambda: new), extra_images=[], feedback=[], ax_chain=None)
+    Brain._inspect(brain, SimpleNamespace(args={"x": 0, "y": 0, "w": 50, "h": 50}), old)
+    r, _, b = Image.open(BytesIO(brain.extra_images[0].jpeg)).getpixel((5, 5))
+    assert b > 200 > r, brain.feedback
+
+
+def test_the_model_is_told_what_changed_and_when_it_goes_in_circles():
+    from types import SimpleNamespace
+
+    from freefall.brain.loop import Brain
+
+    b = SimpleNamespace(_shown=None, _acted_last=True, _screens={}, feedback=[])
+    cart, empty = frozenset({'button "Add"', 'text "Cart: 2"'}), frozenset({'button "Add"', 'text "Cart: empty"'})
+    for shown in (empty, cart):
+        Brain._note_screen_change(b, shown)
+    assert 'new: text "Cart: 2"' in b.feedback[0] and 'gone: text "Cart: empty"' in b.feedback[0]
+    assert "circles" not in "".join(b.feedback)
+    for shown in (empty, cart, empty, cart):
+        Brain._note_screen_change(b, shown)
+    assert "circles" in b.feedback[-1]
+    # Waiting for a slow page is not going in circles.
+    b._acted_last, b.feedback = False, []
+    for _ in range(5):
+        Brain._note_screen_change(b, cart)
+    assert b.feedback == []

@@ -102,8 +102,10 @@ fn another_freefall(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
-const KEEP_FRAMES: usize = 16;
-const KEEP_TABLES: usize = 8;
+/// Frames come up to four a second, and a plan names elements of the one it was
+/// made on: kept long enough for a slow model and the lines it wrote.
+const KEEP_FRAMES: usize = 120;
+const KEEP_TABLES: usize = 120;
 
 const POINTER_REFUSAL_HINT: &str =
     "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
@@ -892,16 +894,35 @@ impl<T: Transport> Client<T> {
                 text.clone()
             }
             Line::Type { text } if selected => text.clone(),
-            Line::Press { keys } if selected && matches!(keys.as_slice(), [k] if k == "delete" || k == "backspace") => {
+            // Into the clicked field itself: a posted click does not always
+            // move the focus before the letters arrive.
+            Line::Type { text } if !text.contains(['\n', '\t']) => {
+                let field = self.field.clone()?;
+                return self.set_field(target, &field, AxAction::Insert(text.clone())).ok().map(Ok);
+            }
+            Line::Press { keys } if matches!(keys.as_slice(), [k] if k == "delete" || k == "backspace") => {
+                if !selected {
+                    return None;
+                }
                 String::new()
             }
-            _ => return None,
+            Line::Wait { .. } => {
+                self.selected = selected;
+                return None;
+            }
+            // Return, Tab, arrows, another element: the caret is elsewhere now.
+            _ => {
+                self.field = None;
+                return None;
+            }
         };
-        let field = self.field.clone()?;
-        Some(self.set_field(target, &field, text))
+        let Some(field) = self.field.clone() else {
+            return Some(Err("background_shortcut: no field was clicked before ctrl+a".into()));
+        };
+        Some(self.set_field(target, &field, AxAction::Replace(text)))
     }
 
-    fn set_field(&mut self, target: TargetBinding, field: &AxElement, text: String) -> Result<Value, String> {
+    fn set_field(&mut self, target: TargetBinding, field: &AxElement, action: AxAction) -> Result<Value, String> {
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
         // The same field; an error message above it may have moved it.
@@ -917,8 +938,15 @@ impl<T: Transport> Client<T> {
         if now.enabled == Some(false) {
             return Err("element_disabled".into());
         }
-        let via = self.b.ax.act(target, &now, &AxAction::Replace(text))?;
+        let via = self.b.ax.act(target, &now, &action)?;
         Ok(json!({ "via": via, "element": { "role": now.role, "title": now.title, "label": now.label } }))
+    }
+
+    /// Background: a click posted at the middle of an element.
+    fn click_middle(&mut self, target: TargetBinding, e: &AxElement, m: &Mapping) -> Result<Value, String> {
+        let line = Line::Click { x: e.x + e.w / 2, y: e.y + e.h / 2, button: lines::Button::Left, count: 1 };
+        let via = self.b.input.post(&plan::plan(&line, m)?, self.cfg.mode, Some(target))?;
+        Ok(json!({ "via": via, "element": { "role": e.role, "title": e.title, "label": e.label } }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -980,6 +1008,12 @@ impl<T: Transport> Client<T> {
                 || (matches!(action, AxAction::Press)
                     && matches!(current.role.as_str(), "field" | "combobox" | "document")))
         {
+            // A posted click puts the caret there without taking the foreground.
+            if self.cfg.platform.as_deref() == Some("windows") && matches!(current.role.as_str(), "field" | "combobox")
+            {
+                self.field = Some(current.clone());
+                return self.click_middle(target, &current, &m);
+            }
             return Err(
                 "background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode"
                     .into(),
@@ -994,7 +1028,16 @@ impl<T: Transport> Client<T> {
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
-        let via = self.b.ax.act(target, &current, &action)?;
+        let via = match self.b.ax.act(target, &current, &action) {
+            Err(e)
+                if e == "bad_command: element has no press action"
+                    && self.cfg.mode == Mode::Background
+                    && self.cfg.platform.as_deref() == Some("windows") =>
+            {
+                return self.click_middle(target, &current, &m);
+            }
+            other => other?,
+        };
         Ok(json!({ "via": via, "element": read_back }))
     }
 

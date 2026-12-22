@@ -507,12 +507,32 @@ class SessionBrain(Brain):
             el["dialog"] = context
         return el
 
+    def _look_before_done(self):
+        # The local rules answer step_done with 0.5 whatever the screen shows:
+        # the model itself looks once more, on the picture after its actions
+        # (live: it reported a cell as changed that was not).
+        return getattr(self.decider, "name", "") == "local"
+
+    def _task_cmd(self, cmd):
+        active = self.tasks.active() if cmd.args["op"] == "done" else None
+        if active is not None and active.id == cmd.args["id"] and not self.said:
+            # Closing the task this way ends it in the app with nothing told
+            # to the user (live: it looked up two phone extensions and never
+            # said them). The run's own done closes it, with a summary.
+            self.feedback.append(
+                'The user has not been told anything yet: finish with done "summary", '
+                "with every fact the task asked for in it."
+            )
+            return
+        super()._task_cmd(cmd)
+
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
             # Guide mode refuses acting lines before they get a command id.
             return await Brain._dispatch(self, cmd, timing, frame, assessment, plan)
+        await self._run_held_back(cmd, timing, frame)  # before this line gets its command id
         s = self.executor.s
         if (self.interrupted.is_set() or self.killswitch.stopped) and not self._releasing:
             self._not_run(cmd)

@@ -321,7 +321,26 @@ fn background_select_all_then_type_replaces_a_field_on_windows() {
     assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
     let acts: Vec<AxAction> = h.acted.borrow().iter().map(|(_, a)| a.clone()).collect();
     let replace = |t: &str| AxAction::Replace(t.into());
-    assert_eq!(acts, [replace("+54 1"), replace(""), replace("x"), AxAction::Insert("y".into())]);
+    let insert = |t: &str| AxAction::Insert(t.into());
+    assert_eq!(acts, [replace("+54 1"), insert("2"), replace(""), replace("x"), insert("y")]);
+    // Pressing the field clicks it; what is typed next goes into it.
+    let el = json!({"table": "t1", "n": 1});
+    let posted = h.posted.borrow().len();
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "d1", "line": "press #1", "frame_seq": 1, "mode": "background", "element": el},
+            line("d2", "type \"z\""),
+            line("d3", "press tab"),
+            line("d4", "press ctrl+a"),
+            line("d5", "type \"no\""),
+        ]),
+    );
+    let ok: Vec<bool> = r.iter().map(|r| r["ok"] == json!(true)).collect();
+    assert_eq!(ok, [true, true, true, true, false], "{r:?}");
+    assert_eq!(h.posted.borrow().len(), posted + 5, "the click (3 events) and tab (2)");
+    assert_eq!(h.acted.borrow().last().unwrap().1, insert("z"));
 }
 
 #[test]

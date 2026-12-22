@@ -124,6 +124,11 @@ pub struct Setup {
 
 /// How often a frame goes while a task runs (the command line uses the same).
 const FRAME_EVERY: Duration = Duration::from_secs(1);
+/// Right after an action the screen changes: frames come faster for a moment,
+/// so the next step is planned on what the action did and not on the picture
+/// from before it.
+const FRAME_EVERY_AFTER_ACTION: Duration = Duration::from_millis(250);
+const AFTER_ACTION: Duration = Duration::from_secs(2);
 /// Frames keep going this long after the last request even before the brain
 /// says a task started, so the planner sees the screen it plans on.
 const WARM: Duration = Duration::from_secs(3);
@@ -300,6 +305,9 @@ struct Session<T: Transport> {
     always: bool,
     warm_until: Option<Instant>,
     last_frame: Option<Instant>,
+    /// When the last command ran, seen by the number of results.
+    acted: Option<Instant>,
+    results_at_frame: usize,
     results_seen: usize,
     confirms_seen: usize,
     was_stopped: bool,
@@ -313,6 +321,8 @@ impl<T: Transport> Session<T> {
             always: false,
             warm_until: None,
             last_frame: None,
+            acted: None,
+            results_at_frame: 0,
             results_seen: 0,
             confirms_seen: 0,
             was_stopped: false,
@@ -486,7 +496,16 @@ impl<T: Transport> Session<T> {
         if !(self.always || self.busy || warm) || self.c.stopped() {
             return Ok(());
         }
-        if self.last_frame.is_some_and(|t| t.elapsed() < FRAME_EVERY) {
+        if self.c.results.len() != self.results_at_frame {
+            self.results_at_frame = self.c.results.len();
+            self.acted = Some(Instant::now());
+        }
+        let every = if self.acted.is_some_and(|t| t.elapsed() < AFTER_ACTION) {
+            FRAME_EVERY_AFTER_ACTION
+        } else {
+            FRAME_EVERY
+        };
+        if self.last_frame.is_some_and(|t| t.elapsed() < every) {
             return Ok(());
         }
         self.c.capture_once()?;

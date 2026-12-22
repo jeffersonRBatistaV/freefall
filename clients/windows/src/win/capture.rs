@@ -9,12 +9,16 @@
 //! system's own live indicator, next to the client's disclosure line.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Capture, Frame};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Foundation::TypedEventHandler;
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
@@ -133,13 +137,34 @@ struct Stream {
     session: GraphicsCaptureSession,
     size: SizeInt32,
     last: Option<Bgra>,
+    /// The newest frame Windows sent and nobody read yet.
+    arrived: Arc<Mutex<Option<Direct3D11CaptureFrame>>>,
 }
+
+/// Buffers per capture: one kept as the newest, the others for Windows to fill.
+const BUFFERS: i32 = 3;
 
 impl Stream {
     fn open(d3d: &D3d, item: GraphicsCaptureItem) -> Result<Stream, String> {
         let size = item.Size().map_err(err("item size"))?;
         let pool =
-            Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, 2, size).map_err(err("frame pool"))?;
+            Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, BUFFERS, size).map_err(err("frame pool"))?;
+        // Taken as they come: with its buffers full Windows drops new frames,
+        // so reading once a second gave the start of a change (a button being
+        // pressed) and never what it led to.
+        let arrived = Arc::new(Mutex::new(None));
+        let slot = arrived.clone();
+        pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, _>::new(move |pool, _| {
+            let Some(pool) = pool.as_ref() else { return Ok(()) };
+            let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            while let Ok(f) = pool.TryGetNextFrame() {
+                if let Some(old) = Option::replace(&mut slot, f) {
+                    let _: windows::core::Result<()> = Direct3D11CaptureFrame::Close(&old);
+                }
+            }
+            Ok(())
+        }))
+        .map_err(err("frame event"))?;
         let session = pool.CreateCaptureSession(&item).map_err(err("session"))?;
         session.StartCapture().map_err(err("start"))?;
         Ok(Stream {
@@ -147,11 +172,11 @@ impl Stream {
             session,
             size,
             last: None,
+            arrived,
         })
     }
 
-    /// The newest frame: drain what Windows queued, keep the last, read it
-    /// back. Waits for the first frame; later, an unchanged screen reuses the
+    /// The newest frame that arrived, read back. Waits for the first frame; later, an unchanged screen reuses the
     /// previous one.
     fn latest(&mut self, d3d: &D3d) -> Result<&Bgra, String> {
         let deadline = Instant::now()
@@ -161,12 +186,7 @@ impl Stream {
                 Duration::ZERO
             };
         loop {
-            let mut newest = None;
-            while let Ok(f) = self.pool.TryGetNextFrame() {
-                if let Some(old) = newest.replace(f) {
-                    let _ = old.Close();
-                }
-            }
+            let newest = self.arrived.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(f) = newest {
                 let content = f.ContentSize().map_err(err("content size"))?;
                 if !frame::has_pixels(content.Width, content.Height) {
@@ -184,7 +204,7 @@ impl Stream {
                     if content.Width != self.size.Width || content.Height != self.size.Height {
                         // The window or monitor changed size: new buffers for the next frames.
                         self.pool
-                            .Recreate(&d3d.winrt, FORMAT, 2, content)
+                            .Recreate(&d3d.winrt, FORMAT, BUFFERS, content)
                             .map_err(err("recreate"))?;
                         self.size = content;
                     }

@@ -116,10 +116,21 @@ fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
 }
 
+/// Time for the target to take a posted key before the text behind it.
+const AFTER_KEY: Duration = Duration::from_millis(100);
+
 fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
     let mut focus: Option<HWND> = None;
+    let mut key_before = false;
     for m in msgs {
+        if key_before && matches!(m, Msg::Char { .. }) {
+            // An app that gets a key looks in its queue for the character that
+            // goes with it: one posted right behind Return is taken for it and
+            // lost (LibreOffice: "=B2-C2" on a new row arrived as "B2-C2").
+            std::thread::sleep(AFTER_KEY);
+        }
+        key_before = matches!(m, Msg::Key { .. });
         match m {
             Msg::Mouse { msg, x, y, wparam } => {
                 let screen = POINT {

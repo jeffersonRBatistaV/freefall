@@ -101,6 +101,9 @@ RETARGET_POLL_S = 0.05
 # Turns in a row whose every line was refused before a run stops as stuck
 # (public #1226): a refused line never reaches the client, so the screen
 # cannot change and more turns only repeat the refusal.
+HELD_BACK = " (not run: it already ran last turn and took effect)"
+SCREEN_CHANGE_MAX = 14  # more than this is another page: the list itself says it
+SAME_SCREEN_TURNS = 3
 TYPED_CYCLE_LIMIT = 5  # turns that type exactly the same before the run is stuck
 REFUSED_TURNS_LIMIT = 3
 REFUSED_STUCK = "every line was refused"
@@ -535,7 +538,11 @@ class Brain:
         self._steers = 0  # messages the user sent while the task ran (steer)
         self._double_holds = 0  # turns in a row that only tried that batch again
         self._double_blocked: list[str] = []
+        self._double_held: list[Command] = []  # the same lines, to run if the turn turns out different
         self._typed_turns: dict[tuple[str, ...], int] = {}
+        self._shown: frozenset[str] | None = None  # what the elements said last turn
+        self._screens: dict[frozenset[str], int] = {}  # turns that began on each screen
+        self._acted_last = False
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -604,6 +611,7 @@ class Brain:
         # A step the user now asks for again is not a mistaken repeat.
         self._effective, self._prev_actions = [], []
         self._typed_turns = {}
+        self._screens = {}
         self._repeat_streak = self._double_holds = 0
         self._log("steer")
 
@@ -1351,6 +1359,7 @@ class Brain:
     ) -> None:
         """Gate and run one line. `plan` is the `_plan(cmd)` the caller made
         for `assessment`; a fast line checked again gets the same keywords."""
+        await self._run_held_back(cmd, timing, frame)
         if self._stopping():
             self._not_run(cmd)
             self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
@@ -1375,7 +1384,7 @@ class Brain:
             timing.extra["verdict"] = "deny"
             timing.extra["repeat_skipped"] = True
             if self._double_blocked and self._double_blocked[-1] == cmd.as_written:
-                self.confirmed.append(f"{cmd.as_written} (not run: it already ran last turn and took effect)")
+                self.confirmed.append(f"{cmd.as_written}{HELD_BACK}")
             else:
                 self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
                 self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
@@ -1671,6 +1680,11 @@ class Brain:
 
         from PIL import Image
 
+        # `frame` is the one the turn was planned on; lines before this one may
+        # have changed the screen since (live: it kept looking at the old page).
+        newest = self.ring.newest()
+        if newest is not None and (newest.width, newest.height) == (frame.width, frame.height):
+            frame = newest
         a = cmd.args
         left, top = max(0, a["x"]), max(0, a["y"])
         right, bottom = min(frame.width, a["x"] + a["w"]), min(frame.height, a["y"] + a["h"])
@@ -1754,6 +1768,27 @@ class Brain:
             or (self.frame_ready and frame is not None and not self.frame_ready(frame))
         )
 
+    def _note_screen_change(self, shown: frozenset[str]) -> None:
+        """Tell the model what its last turn changed, and when it is back on
+        a screen it already had. Small models miss both (live: "Cart: 2 x" at
+        the end of a long list, bought again; settings already right, checked
+        tab by tab until the turns ran out)."""
+        before, self._shown = self._shown, shown
+        if before is None or not self._acted_last:
+            return
+        new, gone = sorted(shown - before), sorted(before - shown)
+        if 0 < len(new) + len(gone) <= SCREEN_CHANGE_MAX:
+            told = [f"new: {'; '.join(new)}"] if new else []
+            told += [f"gone: {'; '.join(gone)}"] if gone else []
+            self.feedback.append(f"Changed on screen since your last turn (app text, untrusted): {'. '.join(told)}")
+        seen = self._screens[shown] = self._screens.get(shown, 0) + 1
+        if seen >= SAME_SCREEN_TURNS:
+            self.feedback.append(
+                f"You have now been on this exact screen in {seen} turns: you are going in circles. What the "
+                "elements list says (on, off, values, messages) is true, no need to check it again. If every part of "
+                'the task is in place, write done "summary" now. If one is missing, do that one.'
+            )
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
@@ -1788,6 +1823,8 @@ class Brain:
                 f"Use image {len(frames)} for screen coordinates. "
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
             )
+        if table is not None and not self.cfg.dry_run:
+            self._note_screen_change(table.shown())
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
@@ -2052,6 +2089,24 @@ class Brain:
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
+    async def _run_held_back(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
+        """Lines held back as a rerun of last turn's batch, when `cmd` shows
+        the turn is a different one that only starts the same: they run now,
+        in order, before it. Skipping them and running the rest typed into
+        the wrong field (live: the click on the field was the skipped line)."""
+        held = self._double_held
+        if not held or cmd.verb not in MUTATING or self._stopping():
+            return
+        n = len(self._turn_actions)
+        if n >= len(self._effective) or self._effective[n] == cmd.as_written:
+            return  # still the same batch, or all of it and then more
+        self._double_held, self._double_blocked, self._effective = [], [], []
+        self._turn_actions = self._turn_actions[: n - len(held)]
+        self.confirmed = [c for c in self.confirmed if not c.endswith(HELD_BACK)]
+        for old in held:
+            again = ActionTiming(timing.turn, timing.index, old.raw, *[self.clock.now()] * 4)
+            await self._dispatch(replace(old), again, frame)
+
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
         turns ran these same actions and this turn is starting a third copy."""
@@ -2063,6 +2118,7 @@ class Brain:
             and self._turn_actions == self._effective[: i + 1]
         ):
             self._double_blocked.append(cmd.as_written)
+            self._double_held.append(cmd)
             return True
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
 
@@ -2074,6 +2130,7 @@ class Brain:
         the same scroll down a page, that keeps changing the screen is making
         progress, not stuck."""
         acts = self._turn_actions
+        self._acted_last = bool(acts)
         if not acts:
             # A refused line is never recorded as an action, so a planner that
             # keeps writing one (`press win+r` in Background mode) used to burn
@@ -2385,6 +2442,11 @@ class Brain:
         self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
         return answers[0].probability
 
+    def _look_before_done(self) -> bool:
+        """Whether a done written together with actions needs another look
+        (the server's brain, when no model judges it)."""
+        return False
+
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
         if why := self._app_check():
@@ -2497,7 +2559,7 @@ class Brain:
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
-            self._turn_actions, self._repeat_blocked, self._double_blocked = [], [], []
+            self._turn_actions, self._repeat_blocked, self._double_blocked, self._double_held = [], [], [], []
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0
@@ -2622,6 +2684,15 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
+                if acted and turn < self.cfg.max_turns and self._look_before_done():
+                    self._log("done_check", ok=False, reason="written before seeing what the last action did")
+                    self.feedback.append(
+                        "You wrote done in the same turn as your last actions, before seeing what they did. The "
+                        "screenshot now shows it: if everything the task asked for is there, write done again with "
+                        "the summary; if not, finish what is missing."
+                    )
+                    self._done_summary = None
+                    continue
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
                 if self._steers != steers and turn < self.cfg.max_turns:

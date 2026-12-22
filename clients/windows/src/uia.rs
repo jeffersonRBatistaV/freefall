@@ -33,7 +33,8 @@ pub fn role(control_type: i32) -> &'static str {
     use control::*;
     match control_type {
         BUTTON | SPLIT_BUTTON => "button",
-        EDIT => "field",
+        // A number box (Chrome reports it as a spinner) takes text as a field does.
+        EDIT | SPINNER => "field",
         DOCUMENT => "document", // a whole page or document: not a text field for the focus floor
         HYPERLINK => "link",
         TAB_ITEM => "tab",
@@ -43,7 +44,7 @@ pub fn role(control_type: i32) -> &'static str {
         CHECK_BOX => "checkbox",
         RADIO_BUTTON => "radio",
         COMBO_BOX => "combobox",
-        SLIDER | SPINNER => "slider",
+        SLIDER => "slider",
         TEXT => "text",
         IMAGE => "image",
         WINDOW => "window",
@@ -84,6 +85,12 @@ pub mod property {
     /// Cached too, each only when the system accepts it: they tell a dialog
     /// (`uia::is_dialog`), and an unknown one reads as "not a dialog".
     pub const DIALOG: [i32; 3] = [CLASS_NAME, WINDOW_IS_MODAL, IS_DIALOG];
+
+    /// SelectionItemPattern.IsSelected and TogglePattern.ToggleState, cached
+    /// the same way: what `uia::state` reads.
+    pub const IS_SELECTED: i32 = 30079;
+    pub const TOGGLE_STATE: i32 = 30086;
+    pub const STATE: [i32; 2] = [IS_SELECTED, TOGGLE_STATE];
 }
 
 /// The window class of a classic Win32 dialog box (MessageBox, the common
@@ -98,13 +105,28 @@ pub fn is_dialog(e: &UiaElement) -> bool {
     e.is_dialog || e.is_modal || (e.control_type == control::WINDOW && e.class_name == DIALOG_CLASS)
 }
 
+/// What a control that is on or off, or chosen, says in the table: without it
+/// a checkbox reads the same before and after a press, and the model presses
+/// it again. `toggle` is TogglePattern's 0 off, 1 on, 2 mixed.
+pub fn state(control_type: i32, toggle: Option<i32>, selected: bool) -> Option<&'static str> {
+    match role(control_type) {
+        "checkbox" | "button" => match toggle? {
+            0 => Some("off"),
+            1 => Some("on"),
+            _ => Some("mixed"),
+        },
+        "tab" | "radio" | "row" => selected.then_some("selected"),
+        _ => None,
+    }
+}
+
 /// Longest field value put in an element table.
 pub const MAX_VALUE_CHARS: usize = 200;
 
 /// Is the value of this element read for the table? Text fields and combo
 /// boxes only, never a password field, never anything under one.
 pub fn reads_value(control_type: i32, is_password: bool, under_password: bool) -> bool {
-    !is_password && !under_password && matches!(control_type, control::EDIT | control::COMBO_BOX)
+    !is_password && !under_password && matches!(control_type, control::EDIT | control::COMBO_BOX | control::SPINNER)
 }
 
 /// A field value as the table holds it: at most MAX_VALUE_CHARS characters.
@@ -321,6 +343,13 @@ mod tests {
         // Document is a whole web page or document.
         assert_eq!(role(control::DOCUMENT), "document");
         assert_eq!(role(control::EDIT), "field");
+        assert_eq!(role(control::SPINNER), "field");
+        assert_eq!(state(control::CHECK_BOX, Some(1), false), Some("on"));
+        assert_eq!(state(control::CHECK_BOX, Some(0), false), Some("off"));
+        assert_eq!(state(control::BUTTON, None, false), None, "a plain button has no state");
+        assert_eq!(state(control::TAB_ITEM, None, true), Some("selected"));
+        assert_eq!(state(control::TAB_ITEM, None, false), None);
+        assert_eq!(state(control::EDIT, Some(1), true), None);
     }
 
     #[test]
