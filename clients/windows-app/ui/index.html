@@ -40,6 +40,7 @@
     <div class="chats">
       <select id="chat-pick" data-i18n-aria="chats" aria-label="Chats"></select>
       <button class="btn small" id="new-chat" type="button" data-i18n="newChat">New chat</button>
+      <button class="btn small" id="clone-app" type="button" data-i18n="cloneApp">Clone an app</button>
       <button class="icon-btn" id="delete-chat" type="button" data-i18n-title="deleteChat" title="Delete chat">
         <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9 3h6l1 2h4v2H4V5h4l1-2Zm-3 6h12l-1 12H7L6 9Zm4 2v8h2v-8h-2Zm4 0v8h2v-8h-2Z"/></svg>
       </button>
@@ -63,6 +64,9 @@
         <button type="button" class="stop" id="stop" data-i18n="stop">Stop</button>
       </div>
     </form>
+    <button type="button" class="hands" id="hands" aria-pressed="false" data-i18n-title="handsHelp" title="Speak without holding anything">
+      <i aria-hidden="true"></i><span data-i18n="handsOff">Talk hands-free</span>
+    </button>
     <div class="hint" id="hint"></div>
   </section>
 

@@ -32,6 +32,7 @@ let brain = { state: "idle", message: "" };
 let steps = null;         // the <ol> of the running task
 let stepItems = {};       // cmd_id -> <li>
 let talking = false;
+let handsFree = false;    // the microphone stays open between requests
 
 // ---------- helpers ----------
 
@@ -91,7 +92,8 @@ function renderMain() {
   const key = s.shortcut.replace("Control", "Ctrl");
   $("hint").innerHTML = "";
   $("hint").append(s.stt ? t("hint", { key }) : t("hintNoVoice"));
-  $("talk").disabled = !s.stt;
+  $("talk").disabled = !s.stt || handsFree;
+  $("hands").disabled = !s.stt;
 }
 
 async function refreshApps() {
@@ -128,8 +130,8 @@ function feed(node) {
 }
 function newTask(text) {
   feed(el("div", { class: "request" }, text));
+  if (!busy()) stepItems = {}; // said mid-task: the steps under way go on
   steps = feed(el("ol", { class: "steps" }));
-  stepItems = {};
   thinking = null;
 }
 function label(text) { return feed(el("div", { class: "label" }, text)); }
@@ -140,6 +142,9 @@ function speak(text) {
   const u = new SpeechSynthesisUtterance(text);
   u.lang = LANG === "es" ? "es-ES" : "en-US";
   speechSynthesis.cancel();
+  // Hands-free must not take Freefall's own voice for a request.
+  call("speaking", { on: true }).catch(() => {});
+  u.onend = u.onerror = () => { if (!speechSynthesis.pending) call("speaking", { on: false }).catch(() => {}); };
   speechSynthesis.speak(u);
 }
 
@@ -189,6 +194,9 @@ function handleAgent(e) {
     case "say":
       feed(el("div", { class: "reply" }, e.text));
       speak(e.text);
+      break;
+    case "draw":
+      if (e.drawing.shape === "answer") { feed(el("div", { class: "reply" }, e.drawing.text)); speak(e.drawing.text); }
       break;
     case "planned": {
       thinking?.remove();
@@ -334,6 +342,7 @@ async function sendText() {
   const box = $("text");
   const text = box.value.trim();
   if (!text) return;
+  if (!busy() && CLONE_WORDS.test(text)) { box.value = ""; await cloneRequest(text); return; }
   box.value = "";
   touchChat(text);
   newTask(text);
@@ -343,10 +352,128 @@ async function sendText() {
 }
 
 function talkState(state) {
+  if (state === "ready" || state === "off") {
+    handsFree = state === "ready";
+    $("hands").setAttribute("aria-pressed", String(handsFree));
+    $("hands").querySelector("span").textContent = t(handsFree ? "handsOn" : "handsOff");
+    talking = false;
+    $("talk").classList.remove("listening");
+    $("talk").disabled = handsFree || !snap.settings.stt;
+    return;
+  }
   talking = state === "listening";
   $("talk").classList.toggle("listening", talking);
   if (state === "listening") { $("empty")?.remove(); label(t("listening")); steps = feed(el("ol", { class: "steps" })); stepItems = {}; }
   if (state === "sent") { label(t("talkSent")); waitForAnswer(); }
+}
+
+// ---------- clone an app ----------
+
+// "clona la calculadora", "clone https://example.com": opens the clone sheet filled in.
+const CLONE_WORDS = /^(?:por favor,?\s+)?(?:clona(?:r|me|te)?|clóname|clone)\s+\S/i;
+const plainName = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+async function cloneRequest(text) {
+  const url = text.match(/https?:\/\/\S+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/\S*)?/i)?.[0] || "";
+  const apps = await call("list_apps").catch(() => []);
+  const words = plainName(text).split(/[^a-z0-9]+/).filter((w) => w.length > 3);
+  const app = url ? null : apps.find((a) => words.some((w) => plainName(`${a.name} ${a.title}`).includes(w)));
+  renderClone(apps, { url, app: app?.name || "", request: text });
+  showSheet(true);
+}
+
+function renderClone(apps, { url = "", app = "", request = "" } = {}) {
+  const root = $("sheet");
+  root.innerHTML = "";
+  const id = `c-${crypto.randomUUID().slice(0, 13)}`;
+  let looks = 0;
+  const from = el("select", {}, el("option", { value: "" }, t("cloneWeb")),
+    apps.map((a) => el("option", { value: a.name }, a.title ? `${a.name} — ${a.title.slice(0, 40)}` : a.name)));
+  from.value = app || (url || !apps.length ? "" : apps[0].name);
+  const address = textInput(url, { placeholder: "https://" });
+  const name = textInput(app || (url ? url.replace(/^https?:\/\//, "").split("/")[0] : ""), { maxlength: 60 });
+  const ask = el("textarea", { rows: 2 });
+  ask.value = request;
+  const strip = el("div", { class: "looks" });
+  const appTitle = () => (apps.find((a) => a.name === from.value)?.title || from.value.replace(/\.exe$/i, "")).slice(0, 60);
+  if (app) name.value = appTitle();
+  const look = el("button", { class: "btn", type: "button" }, t("cloneLook"));
+  look.addEventListener("click", async () => {
+    look.disabled = true;
+    try {
+      const r = await call("clone_look", { id, appName: from.value });
+      looks = r.count;
+      strip.append(el("img", { src: r.picture, alt: `${from.value} ${r.count}` }));
+      if (!name.value) name.value = appTitle();
+    } catch { /* call() showed why */ }
+    look.disabled = looks >= 6;
+  });
+  const web = field(t("cloneUrl"), address, t("cloneUrlHelp"));
+  const shots = el("div", {}, look, el("p", { class: "small" }, t("cloneLookHelp")), strip);
+  const pick = () => { web.classList.toggle("hidden", !!from.value); shots.classList.toggle("hidden", !from.value); };
+  from.addEventListener("change", pick);
+  pick();
+  const vendorName = PROVIDER_NAMES[vendor(snap.settings.provider)] || snap.settings.provider;
+  const start = el("button", { class: "btn primary", type: "button" }, t("cloneStart"));
+  start.addEventListener("click", async () => {
+    const link = from.value ? "" : address.value.trim();
+    if (!link && !looks) { notice(t("cloneNeed")); return; }
+    start.disabled = true;
+    const title = name.value.trim() || from.value || link;
+    try {
+      await call("clone_start", { id, name: title, url: link, request: ask.value.trim() });
+    } catch { start.disabled = false; return; }
+    showSheet(false);
+    touchChat(`${t("cloneApp")}: ${title}`);
+    feed(el("div", { class: "request" }, `${t("cloneApp")}: ${title}`));
+    feed(el("div", { class: "clone-card", "data-clone": id }, el("p", {}, t("cloneStarting")),
+      el("button", { class: "btn", type: "button", "data-clone-stop": id }, t("stop"))));
+    saveFeed();
+  });
+  root.append(
+    el("h1", {}, t("cloneTitle")), el("p", {}, t("cloneIntro")),
+    field(t("cloneFrom"), from), web, shots,
+    field(t("cloneName"), name), field(t("cloneAsk"), ask, t("cloneAskHelp")),
+    el("p", { class: "small" }, t("cloneSends", { provider: vendorName })),
+    el("div", { class: "steps-nav" },
+      el("button", { class: "btn", type: "button", onclick: () => showSheet(false) }, t("cancel")), start),
+  );
+}
+
+// The card may be in another chat's saved feed: update it there too.
+function onClone(e) {
+  const update = (root) => {
+    const card = root.querySelector(`[data-clone="${e.id}"]`);
+    if (!card) return false;
+    const say = {
+      looking: t("cloneLooking"), writing: t("cloneWriting"), checking: t("cloneChecking"),
+      improving: t("cloneImproving", { n: e.round }),
+      done: t("cloneDone", { passed: e.passed, checks: e.checks }),
+      error: t("cloneFailed", { why: e.message || "" }),
+    }[e.step];
+    if (say) card.querySelector("p").textContent = say;
+    if (e.step === "done" || e.step === "error") card.querySelectorAll("button").forEach((b) => b.remove());
+    if (e.step === "done") {
+      card.append(el("button", { class: "btn primary", type: "button", "data-clone-open": e.id }, t("cloneOpen")),
+        el("button", { class: "btn", type: "button", "data-clone-folder": e.id }, t("cloneFolder")));
+    }
+    return true;
+  };
+  if (update($("feed"))) { saveFeed(); return; }
+  for (const c of chats) {
+    const box = document.createElement("div");
+    box.innerHTML = localStorage.getItem(`chat:${c.id}`) || "";
+    if (update(box)) { localStorage.setItem(`chat:${c.id}`, box.innerHTML); return; }
+  }
+}
+
+// Saved chats are HTML: their buttons work by what they carry.
+function onFeedClick(e) {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.cloneOpen) call("clone_open", { id: b.dataset.cloneOpen, inFolder: false }).catch(() => {});
+  else if (b.dataset.cloneFolder) call("clone_open", { id: b.dataset.cloneFolder, inFolder: true }).catch(() => {});
+  else if (b.dataset.cloneStop) call("clone_stop").catch(() => {});
 }
 
 // ---------- sheet: onboarding and settings ----------
@@ -727,6 +854,12 @@ async function main() {
   $("chat-pick").addEventListener("change", (e) => switchChat(e.target.value));
   $("new-chat").addEventListener("click", newChat);
   $("delete-chat").addEventListener("click", deleteChat);
+  $("clone-app").addEventListener("click", async () => {
+    renderClone(await call("list_apps").catch(() => []));
+    showSheet(true);
+  });
+  $("feed").addEventListener("click", onFeedClick);
+  await listen("clone", (ev) => onClone(ev.payload));
   await listen("agent", (ev) => onAgent(ev.payload));
   await listen("brain", (ev) => { brain = ev.payload; renderStatus(); if (brain.state === "error") notice(brain.message); });
   await listen("talk", (ev) => talkState(ev.payload));
@@ -740,6 +873,7 @@ async function main() {
   $("composer").addEventListener("submit", (e) => { e.preventDefault(); sendText(); });
   $("text").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); } });
   $("stop").addEventListener("click", () => call("stop").catch(() => {}));
+  $("hands").addEventListener("click", () => call("hands_free", { on: !handsFree }).catch(() => {}));
   const talkBtn = $("talk");
   talkBtn.addEventListener("pointerdown", (e) => { talkBtn.setPointerCapture(e.pointerId); call("talk", { down: true }).catch(() => {}); });
   talkBtn.addEventListener("pointerup", () => call("talk", { down: false }).catch(() => {}));

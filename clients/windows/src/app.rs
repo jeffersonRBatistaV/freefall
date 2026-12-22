@@ -110,6 +110,57 @@ pub fn start_brain(
     StartedBrain::start_logged(brain_command(python, addr, token, setup), addr, brain::START_WAIT, log)
 }
 
+/// One picture of an app's own windows and the names of its controls.
+pub struct Look {
+    pub jpeg: Vec<u8>,
+    /// `role "name" x y w h`, in pixels of the picture. No password fields,
+    /// and no field values.
+    pub controls: Vec<String>,
+}
+
+/// Look at an app once, as Private mode does: only its windows, everything
+/// else masked. Nothing is sent or posted.
+#[cfg(windows)]
+pub fn look(name: &str) -> Result<Look, String> {
+    use freefall_client_core::privacy::{self, CaptureScope};
+
+    use crate::win;
+
+    let name = name.to_string();
+    // Its own thread: COM and the capture live there.
+    std::thread::spawn(move || {
+        win::init()?;
+        let binding = win::find_target(&name)?;
+        let mut b = win::backends(Some(binding), true)?;
+        let windows = b.capture.windows();
+        let display = privacy::private_display(binding, &b.capture.displays(), &windows)
+            .ok_or_else(|| format!("no visible window of {name}"))?;
+        let bounds = b.capture.display_bounds(display).ok_or("unknown display")?;
+        let scope = CaptureScope::Private { display, binding, name: name.clone() };
+        let plan = privacy::plan_capture(&scope, bounds, &windows).map_err(|e| format!("{name}: {e:?}"))?;
+        let frame = b.capture.grab(display, &plan)?;
+        let size = [frame.width, frame.height];
+        // Best effort: some apps expose nothing.
+        let tree = b.ax.tree(binding, plan.region, size).unwrap_or_default();
+        let controls = privacy::element_table(&tree, binding, size)
+            .0
+            .iter()
+            .filter_map(|e| {
+                let label = e.title.as_ref().or(e.label.as_ref()).or(e.placeholder.as_ref())?;
+                Some(format!("{} {label:?} {} {} {} {}", e.role, e.x, e.y, e.w, e.h))
+            })
+            .collect();
+        Ok(Look { jpeg: frame.jpeg, controls })
+    })
+    .join()
+    .map_err(|_| "looking at the app failed".to_string())?
+}
+
+#[cfg(not(windows))]
+pub fn look(_: &str) -> Result<Look, String> {
+    Err("the Freefall window runs on Windows only".into())
+}
+
 /// How a window session is opened.
 #[derive(Debug, Clone)]
 pub struct SessionSpec {

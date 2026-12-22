@@ -30,11 +30,11 @@ def build(model, tmp_path, monkeypatch, checks):
     checks = iter(checks)
     current = {}
 
-    def shot(browser, url, size):
+    def shot(browser, page, size):
         current["c"] = next(checks)
         return picture(), current["c"].errors
 
-    monkeypatch.setattr(clone, "screenshot", shot)
+    monkeypatch.setattr(clone, "picture_of", shot)
     monkeypatch.setattr(clone, "self_test", lambda *a: current["c"].tests)
     return asyncio.run(
         clone.build(model, [picture()], tmp_path / "out", name="Calc", rounds=2, browser="edge", notes="button 7")
@@ -90,3 +90,12 @@ def test_a_real_browser_runs_the_self_test_and_blocks_the_network():
         )
     )
     assert clone.self_test(clone.find_browser(), page, (400, 400)) == [("offline", True), ("no", False)]
+
+
+@pytest.mark.skipif(clone.find_browser() is None, reason="needs Edge or Chrome")
+def test_a_narrow_app_is_pictured_whole():
+    page = PAGE.format('<style>body{margin:0;background:#00f}</style><b style="position:fixed;right:0;top:0;'
+                       'width:20px;height:20px;background:#f00"></b>')
+    data, _ = clone.picture_of(clone.find_browser(), page, (400, 640))
+    img = Image.open(BytesIO(data)).convert("RGB")
+    assert img.size == (400, 640) and img.getpixel((395, 5)) == (255, 0, 0) and img.getpixel((5, 635)) == (0, 0, 255)

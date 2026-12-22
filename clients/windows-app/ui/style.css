@@ -370,13 +370,13 @@ kbd { font: 11.5px var(--mono); border: 1px solid var(--rule); border-bottom-wid
 .field { display: grid; gap: 5px; margin: 14px 0; }
 .field > span { font-size: 13px; font-weight: 600; }
 .field small { color: var(--ink-2); font-size: 12px; }
-.field input[type="text"], .field input[type="password"], .field select {
+.field textarea, .field input[type="text"], .field input[type="password"], .field select {
   padding: 8px 10px;
   border: 1px solid var(--rule);
   border-radius: 8px;
   background: var(--sheet);
 }
-.field input:focus, .field select:focus { border-color: var(--coral); outline: none; }
+.field textarea:focus, .field input:focus, .field select:focus { border-color: var(--coral); outline: none; }
 .check { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0; }
 .check input { margin-top: 4px; accent-color: var(--coral); }
 .check small { display: block; color: var(--ink-2); font-size: 12px; }
@@ -459,3 +459,18 @@ details summary { cursor: pointer; color: var(--ink-2); font-size: 13px; margin-
   flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 8px; background: var(--sheet);
 }
 .chats select:focus { border-color: var(--coral); outline: none; }
+
+/* clone an app */
+.looks { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.looks img { height: 84px; max-width: 100%; border: 1px solid var(--rule); border-radius: 6px; object-fit: contain; }
+.clone-card { padding: 12px 14px; border: 1px solid var(--rule); border-left: 3px solid var(--lilac); border-radius: 8px; background: var(--sheet); }
+.clone-card p { margin: 0 0 8px; }
+.clone-card button + button { margin-left: 8px; }
+.small { color: var(--ink-2); font-size: 12.5px; }
+
+/* hands-free: a lamp that is lit while the microphone is open */
+.hands { display: flex; align-items: center; gap: 8px; width: 100%; padding: 2px 16px 6px; border: 0; background: var(--sheet); color: var(--ink-2); font-size: 12.5px; }
+.hands i { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--ink-2); }
+.hands[aria-pressed="true"] { color: var(--ink); font-weight: 600; }
+.hands[aria-pressed="true"] i { background: var(--cutaway); border-color: var(--cutaway); box-shadow: 0 0 0 3px color-mix(in srgb, var(--cutaway) 30%, transparent); }
+.hands:disabled { opacity: .4; }

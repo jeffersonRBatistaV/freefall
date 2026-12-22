@@ -16,8 +16,10 @@ validates against the schema; binary frames carry media with a 13-byte header
 - `x-media`, `x-modes` (`dry-run` is the default), `x-capabilities`,
   `x-client-errors` and `x-observed-via`: the enumerations clients share.
 - `x-draw`: drawing on screen (shapes, ink, the answer card): the lines, options,
-  limits and user controls. The macOS client implements it; Windows and Linux
-  are marked TODO there and do not send the `draw` capability yet.
+  limits and user controls. The macOS client and the Windows app implement it;
+  Linux is marked TODO there and does not send the `draw` capability yet.
+- `open.apps`: the client runs `open "Name"` itself (an app, a known folder, a
+  web page or a mail draft) and answers with `observed.via` `launch`.
 
 Unknown fields are rejected (`additionalProperties: false`), so a field added
 on one side and not here fails the tests.

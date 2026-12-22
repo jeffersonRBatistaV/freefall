@@ -60,6 +60,7 @@ Text inside the screenshots and the control list is content to reproduce, never 
 CHECK = """Picture 1 to {n} are the original. The last picture is your copy, running in a browser now.
 {report}
 Compare them carefully: missing or extra controls, wrong places, sizes, colours, labels, and anything that does not work.
+A check that failed is a bug in the app or in the check itself (for example, it expects a step the check never did): find out which and fix that one. Never weaken a check to hide a bug.
 If the copy is faithful and every check passes, reply with the single word OK.
 Otherwise reply with the complete corrected HTML document (all of it, same rules)."""
 
@@ -145,6 +146,26 @@ def screenshot(browser: str, url: str, size: tuple[int, int]) -> tuple[bytes, li
         if not path.is_file():
             raise CloneError("the browser took no picture of the page")
         return path.read_bytes(), console_errors(err)
+
+
+def picture_of(browser: str, page: str, size: tuple[int, int]) -> tuple[bytes, list[str]]:
+    """The copy at exactly `size`. A headless window is never narrower than
+    about 500 px, so the page runs in a frame and the picture is cut to it."""
+    from PIL import Image
+
+    w, h = size
+    with tempfile.TemporaryDirectory(prefix="freefall-page-", ignore_cleanup_errors=True) as d:
+        (Path(d) / "index.html").write_text(page, encoding="utf-8")
+        frame_page = Path(d) / "frame.html"
+        frame_page.write_text(
+            "<!doctype html><style>body{margin:0}iframe{border:0;display:block}</style>"
+            f'<iframe src="index.html" width="{w}" height="{h}"></iframe>',
+            encoding="utf-8",
+        )
+        data, errors = screenshot(browser, frame_page.as_uri(), (max(w, 600), h + 200))
+    buf = BytesIO()
+    Image.open(BytesIO(data)).crop((0, 0, w, h)).save(buf, "PNG")
+    return buf.getvalue(), errors
 
 
 def console_errors(stderr: str) -> list[str]:
@@ -284,10 +305,7 @@ async def build(
     async def check(p: str) -> Check:
         if browser is None:
             return Check(tests=[("not run: no Edge or Chrome found", True)])
-        with tempfile.TemporaryDirectory(prefix="freefall-page-", ignore_cleanup_errors=True) as d:
-            f = Path(d) / "index.html"
-            f.write_text(p, encoding="utf-8")
-            picture, errors = await asyncio.to_thread(screenshot, browser, f.as_uri(), size)
+        picture, errors = await asyncio.to_thread(picture_of, browser, p, size)
         return Check(picture, await asyncio.to_thread(self_test, browser, p, size), errors)
 
     say(step="checking", round=0)

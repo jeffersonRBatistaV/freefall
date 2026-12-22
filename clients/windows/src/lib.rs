@@ -24,6 +24,7 @@ pub mod app;
 pub mod background;
 pub mod brain;
 pub mod frame;
+pub mod hands_free;
 pub mod hooks;
 pub mod keys;
 pub mod launch_names;

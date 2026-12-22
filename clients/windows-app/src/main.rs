@@ -13,6 +13,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clone;
 mod creds;
 mod memory;
 mod settings;
@@ -23,6 +24,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::Sender;
 
 use freefall_client_core::agent::{Command, Event};
+use freefall_client_core::drawing::Drawing;
 use freefall_client_core::owner::{self, Place};
 use freefall_client_core::protocol::{DEFAULT_BRAIN_URL, Mode};
 use freefall_windows::app::{self as winapp, ModelSetup, SessionSpec};
@@ -50,6 +52,11 @@ struct Shared {
     session: Mutex<Option<(Sender<Command>, Mode, Option<String>)>>,
     #[cfg(windows)]
     mic: Mutex<Option<freefall_windows::win::mic::Mic>>,
+    /// Open while hands-free talking is on.
+    #[cfg(windows)]
+    hands: Mutex<Option<freefall_windows::win::mic::Mic>>,
+    /// Freefall is reading a reply aloud: it must not hear itself.
+    deaf: std::sync::atomic::AtomicBool,
     /// A session is being opened or replaced (one at a time).
     opening: Mutex<()>,
     /// Earlier requests (memory.rs), newest last.
@@ -228,6 +235,7 @@ fn track(app: &AppHandle, event: &Event) {
         match event {
             Event::Task { state, title } if state == "active" => {
                 let c = cur.get_or_insert_with(Default::default);
+                c.running = true;
                 if c.request.is_empty() {
                     c.request = title.clone();
                 }
@@ -288,16 +296,23 @@ fn forward(app: &AppHandle, event: Event) {
     track(app, &event);
     match &event {
         Event::Planned { x: Some(x), y: Some(y), line, .. } => companion(app, Some((*x, *y)), line),
+        Event::Draw { drawing } => draw(app, drawing),
         Event::Task { state, .. } if state != "active" => {
             companion(app, None, "");
             come_back(app);
         }
         Event::Stopped | Event::Ended { .. } => {
+            let _ = app.emit_to("overlay", "draw", Drawing { shape: "clear".into(), ..Default::default() });
             companion(app, None, "");
             come_back(app);
         }
         Event::Confirm { .. } | Event::ConsentNeeded { .. } => come_back(app),
         _ => {}
+    }
+    // Stop (Esc twice) closes the microphone too.
+    #[cfg(windows)]
+    if matches!(event, Event::Stopped) && app.state::<Shared>().hands.lock().unwrap().is_some() {
+        let _ = hands_free(app.clone(), false);
     }
     if let Event::Ended { .. } = &event {
         // The session is gone; a request opens a new one.
@@ -325,12 +340,7 @@ fn companion(app: &AppHandle, at: Option<(f64, f64)>, line: &str) {
     let Some(overlay) = app.get_webview_window("overlay") else { return };
     let payload = match at {
         Some((x, y)) => {
-            let (ox, oy, scale) = overlay
-                .current_monitor()
-                .ok()
-                .flatten()
-                .map(|m| (m.position().x as f64, m.position().y as f64, m.scale_factor()))
-                .unwrap_or((0.0, 0.0, 1.0));
+            let (ox, oy, scale) = origin(&overlay);
             let _ = overlay.show();
             Companion {
                 visible: true,
@@ -347,6 +357,32 @@ fn companion(app: &AppHandle, at: Option<(f64, f64)>, line: &str) {
         },
     };
     let _ = app.emit_to("overlay", "companion", payload);
+}
+
+/// A drawing on the overlay, in its CSS pixels. An `answer` is text for the
+/// panel, which gets every event anyway.
+fn draw(app: &AppHandle, d: &Drawing) {
+    if d.shape == "answer" {
+        return;
+    }
+    let Some(overlay) = app.get_webview_window("overlay") else { return };
+    let (ox, oy, scale) = origin(&overlay);
+    let mut d = d.clone();
+    for p in &mut d.points {
+        *p = [(p[0] - ox) / scale, (p[1] - oy) / scale];
+    }
+    let _ = overlay.show();
+    let _ = app.emit_to("overlay", "draw", d);
+}
+
+/// The overlay's monitor: its corner in screen pixels and its scale.
+fn origin(overlay: &tauri::WebviewWindow) -> (f64, f64, f64) {
+    overlay
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|m| (m.position().x as f64, m.position().y as f64, m.scale_factor()))
+        .unwrap_or((0.0, 0.0, 1.0))
 }
 
 fn send(shared: &Shared, cmd: Command) -> Result<(), String> {
@@ -499,10 +535,15 @@ fn send_text(app: AppHandle, state: State, text: String) -> Result<(), String> {
     if state.session.lock().unwrap().is_none() {
         open_session(&app);
     }
-    *state.current.lock().unwrap() = Some(memory::Current {
-        request: text.clone(),
-        ..Default::default()
-    });
+    {
+        // Said while a task runs: it steers that task, so they are one
+        // request in the memory.
+        let mut cur = state.current.lock().unwrap();
+        match cur.as_mut() {
+            Some(c) if c.running && !c.request.is_empty() => c.request = format!("{}; {text}", c.request),
+            _ => *cur = Some(memory::Current { request: text.clone(), ..Default::default() }),
+        }
+    }
     step_aside(&app);
     send(&state, Command::Text(text))
 }
@@ -647,6 +688,7 @@ fn restart_brain(app: AppHandle) {
 fn quit(app: AppHandle) {
     let shared = app.state::<Shared>();
     close_session(&shared);
+    clone::clone_stop(app.clone());
     shared.brain.lock().unwrap().take();
     app.exit(0);
 }
@@ -668,8 +710,8 @@ fn push_to_talk(app: &AppHandle, down: bool) -> Result<(), String> {
     use freefall_windows::win::mic::Mic;
     let shared = app.state::<Shared>();
     if down {
-        if shared.mic.lock().unwrap().is_some() {
-            return Ok(()); // key repeat
+        if shared.mic.lock().unwrap().is_some() || shared.hands.lock().unwrap().is_some() {
+            return Ok(()); // key repeat, or it hears already
         }
         if shared.settings.lock().unwrap().stt.trim().is_empty() {
             let _ = app.emit_to("main", "talk", "off");
@@ -698,6 +740,93 @@ fn push_to_talk(app: &AppHandle, down: bool) -> Result<(), String> {
         send(&shared, Command::AudioEnd(pointer()))?;
     }
     Ok(())
+}
+
+/// Hands-free: the microphone stays open and each thing said is sent when
+/// the speaker stops. Only speech is sent (hands_free.rs).
+#[cfg(windows)]
+#[tauri::command]
+fn hands_free(app: AppHandle, on: bool) -> Result<(), String> {
+    use freefall_windows::hands_free::{Heard, Listener};
+    use freefall_windows::win::mic::Mic;
+    let shared = app.state::<Shared>();
+    let old = shared.hands.lock().unwrap().take();
+    drop(old);
+    if !on {
+        let _ = app.emit_to("main", "talk", "off");
+        return Ok(());
+    }
+    if shared.settings.lock().unwrap().stt.trim().is_empty() {
+        return Err("pick a speech-to-text service in Settings".into());
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let mic = Mic::start(Box::new(move |pcm| {
+        let _ = tx.send(pcm);
+    }))?;
+    *shared.hands.lock().unwrap() = Some(mic);
+    let _ = app.emit_to("main", "talk", "ready");
+    let handle = app.clone();
+    // Its own thread: opening a session must not hold up the recording.
+    std::thread::spawn(move || {
+        let app = handle;
+        let shared = app.state::<Shared>();
+        let mut ear = Listener::default();
+        let mut speaking = false;
+        let end = |shared: &Shared| {
+            let _ = app.emit_to("main", "talk", "sent");
+            step_aside(&app);
+            let _ = send(shared, Command::AudioEnd(pointer()));
+        };
+        while let Ok(pcm) = rx.recv() {
+            if shared.deaf.load(std::sync::atomic::Ordering::SeqCst) {
+                if ear.deaf() {
+                    speaking = false;
+                    end(&shared);
+                }
+                continue;
+            }
+            match ear.hear(pcm) {
+                Some(Heard::Start(blocks)) => {
+                    if shared.session.lock().unwrap().is_none() {
+                        open_session(&app);
+                    }
+                    speaking = true;
+                    let _ = app.emit_to("main", "talk", "listening");
+                    for b in blocks {
+                        let _ = send(&shared, Command::Audio(b));
+                    }
+                }
+                Some(Heard::Go(b)) => {
+                    let _ = send(&shared, Command::Audio(b));
+                }
+                Some(Heard::End) => {
+                    speaking = false;
+                    end(&shared);
+                }
+                Some(Heard::Idle) => {
+                    let app = app.clone();
+                    std::thread::spawn(move || hands_free(app, false));
+                }
+                None => {}
+            }
+        }
+        if speaking {
+            end(&shared);
+        }
+    });
+    Ok(())
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn hands_free(_: AppHandle, _: bool) -> Result<(), String> {
+    Err("hands-free talking is Windows only".into())
+}
+
+/// The panel starts or ends reading a reply aloud.
+#[tauri::command]
+fn speaking(state: State, on: bool) {
+    state.deaf.store(on, std::sync::atomic::Ordering::SeqCst);
 }
 
 #[cfg(not(windows))]
@@ -816,6 +945,7 @@ fn main() {
                 .build(),
         )
         .manage(shared)
+        .manage(clone::Building::default())
         .invoke_handler(tauri::generate_handler![
             snapshot,
             save_settings,
@@ -831,6 +961,12 @@ fn main() {
             list_models,
             set_chat,
             forget_chat,
+            hands_free,
+            speaking,
+            clone::clone_look,
+            clone::clone_start,
+            clone::clone_stop,
+            clone::clone_open,
             quit
         ])
         .setup(move |app| {
@@ -856,7 +992,22 @@ fn main() {
                     let Ok(text) = std::fs::read_to_string(&inbox) else { continue };
                     let _ = std::fs::remove_file(&inbox);
                     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                        if line == "/stop" {
+                        if let Some(rest) = line.strip_prefix("/clone ") {
+                            // `/clone APP | what matters`: a look at the app, then the build.
+                            let (name, ask) = rest.split_once('|').unwrap_or((rest, ""));
+                            let (name, ask) = (name.trim().to_string(), ask.to_string());
+                            let h = h.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let id = "test".to_string();
+                                let done = match clone::clone_look(id.clone(), name.clone()).await {
+                                    Ok(_) => clone::clone_start(h, id, name, String::new(), ask),
+                                    Err(e) => Err(e),
+                                };
+                                if let Err(e) = done {
+                                    eprintln!("clone: {e}");
+                                }
+                            });
+                        } else if line == "/stop" {
                             let _ = send(&h.state::<Shared>(), Command::Stop);
                         } else {
                             let _ = send_text(h.clone(), h.state::<Shared>(), line.to_string());

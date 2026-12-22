@@ -138,4 +138,15 @@ mod tests {
             println!("{n}: {:?}", launch_names::pick(&apps, n));
         }
     }
+
+    /// Opens Calculator for real, behind the window in use. Run by hand.
+    #[test]
+    #[ignore = "opens an app"]
+    fn it_opens_an_app() {
+        crate::win::init().unwrap();
+        let opened = WinLauncher.open("Calculator", false).unwrap();
+        assert_eq!((opened.kind, opened.app.as_deref()), ("app", Some("Calculator")));
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert!(crate::win::find_target("CalculatorApp.exe").is_ok());
+    }
 }

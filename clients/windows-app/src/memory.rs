@@ -151,6 +151,8 @@ pub fn compose(entries: &[Entry], chat: &str, language: &str, now: u64) -> Strin
 /// The request running now and what was learned about it so far.
 #[derive(Default)]
 pub struct Current {
+    /// The brain said the task started: what comes next steers it.
+    pub running: bool,
     pub request: String,
     pub said: String,
     pub error: String,
