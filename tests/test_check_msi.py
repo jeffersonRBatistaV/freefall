@@ -322,6 +322,8 @@ def test_the_build_links_the_c_runtime_in_and_checks_the_client():
     flags = re.search(r'\$env:RUSTFLAGS = "([^"]*)"', script).group(1)
     assert "-C target-feature=+crt-static" in flags
     copied = script.index('-Destination (Join-Path $Stage "bin")')
-    check = script.index('check_msi.py") imports (Join-Path $Stage "bin\\freefall-windows.exe")')
+    # Both programs: the console client and the window.
+    check = script.index('foreach ($Exe in @("freefall-windows.exe", "freefall-app.exe"))')
     assert copied < check < script.index("4/4 MSI")
-    assert 'throw "the client needs a Visual C++ runtime DLL' in script[check:]
+    assert 'check_msi.py") imports (Join-Path $Stage "bin\\$Exe")' in script[check:]
+    assert 'throw "$Exe needs a Visual C++ runtime DLL' in script[check:]
