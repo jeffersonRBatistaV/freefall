@@ -42,6 +42,8 @@ from ..commands import (
     quote,
 )
 from ..decide import base as dq
+from ..elements import name_box
+from ..point.cell import CellPointer
 from ..decide.base import Decider
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
@@ -524,6 +526,7 @@ class Brain:
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
         self._turn_actions: list[str] = []
+        self._last_cmd: Command | None = None  # the last acting line of the run
         self._turn_cmds: list[Command] = []  # the same lines, parsed
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
@@ -1595,7 +1598,10 @@ class Brain:
     async def _point(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
         """Hand one instruction to the pointer lane; gate and run each line it returns."""
         timing.extra["verdict"] = "allow"
-        if self.pointer is None:
+        cell = re.search(r"(?i)\bcell ([a-z]{1,3}[1-9]\d{0,6})\b", cmd.args["text"])
+        box = name_box(self.table) if cell else None
+        pointer = CellPointer(cell[1].upper(), box, self._cell_open()) if cell and box else self.pointer
+        if pointer is None:
             timing.dispatched_t = self.clock.now()
             timing.extra["error"] = "no_pointer"
             self.confirmed.append(f"{cmd.raw} (error: no pointer lane)")
@@ -1634,8 +1640,8 @@ class Brain:
             return ok
 
         instruction = cmd.args["text"]
-        self.print(f"point: {instruction!r} -> {self.pointer.name}")
-        result = await self.pointer.point(
+        self.print(f"point: {instruction!r} -> {pointer.name}")
+        result = await pointer.point(
             instruction,
             frames=self.ring,
             dispatch=dispatch,
@@ -1859,6 +1865,11 @@ class Brain:
             )
         if table is not None and not self.cfg.dry_run:
             self._note_screen_change(table.shown())
+        if (box := name_box(table)) and not self.cfg.guide:
+            self.feedback.append(
+                f"This is a spreadsheet and the selected cell is {box[0]}. To go to a cell write: cell D2 (exact; then "
+                "type what goes in it). Never click X Y on the grid: it lands on the wrong cell."
+            )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
@@ -2144,6 +2155,12 @@ class Brain:
             again = ActionTiming(timing.turn, timing.index, old.raw, *[self.clock.now()] * 4)
             await self._dispatch(replace(old), again, frame)
 
+    def _cell_open(self) -> bool:
+        """The last line typed into a cell and did not leave it: the name box
+        is a list of functions until Return (live: the cell was typed twice)."""
+        last = self._last_cmd
+        return last is not None and last.verb == "type" and not last.args["text"].endswith(("\n", "\t"))
+
     def _fields_typed(self) -> list[tuple[int, str]]:
         """(element, text) for each line this turn that replaced all a field
         held: `type #N "..."`, or click #N, ctrl+a, type "..."."""
@@ -2180,6 +2197,7 @@ class Brain:
         i = len(self._turn_actions)
         self._turn_actions.append(cmd.as_written)
         self._turn_cmds.append(cmd)
+        self._last_cmd = cmd
         if (
             self._effective
             and not self.cfg.dry_run

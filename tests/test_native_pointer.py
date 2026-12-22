@@ -80,3 +80,33 @@ def test_a_field_that_holds_something_else_may_be_written_again():
     assert not _brain("", *lines)._field_went_wrong()  # an emptied box: the message was sent
     # Typed at the end of what was there: again would double it.
     assert not _brain("+54 1155501234o", lines[0], lines[2])._field_went_wrong()
+
+
+def test_cell_goes_through_the_name_box():
+    from freefall.commands import parse_line
+    from freefall.elements import ElementTable, name_box
+    from freefall.point.cell import CellPointer
+
+    cmd = parse_line("cell d2")
+    assert (cmd.verb, cmd.args["text"], cmd.raw) == ("point", "cell D2", "cell D2")
+    assert parse_line("Cell D2 is empty") is None and parse_line("cell phone") is None
+    box = dict(role="field", title="A7", x=40, y=150, w=60, h=20)
+    arrow = dict(role="combobox", title="A7", x=40, y=150, w=80, h=20)
+    grid = dict(role="field", title="B2", x=300, y=700, w=60, h=20)
+    table = ElementTable("t1", 1, 1000, 1000, {1: grid, 2: arrow, 3: box})
+    assert name_box(table) == ("A7", 70, 160)
+    assert name_box(ElementTable("t1", 1, 1000, 1000, {1: grid})) is None
+    lines = []
+
+    async def dispatch(line):
+        lines.append(line)
+        return True
+
+    r = asyncio.run(CellPointer("D2", ("A7", 70, 160)).point("cell D2", frames=None, dispatch=dispatch))
+    assert r.status == "done" and lines == ["click 70 160", 'type "D2\\n"']
+    asyncio.run(CellPointer("D2", ("A7", 70, 160), True).point("cell D2", frames=None, dispatch=dispatch))
+    assert lines[2] == "press return", "what was typed is confirmed before leaving the cell"
+    b = Brain.__new__(Brain)
+    for text, still_open in (("12", True), ("12\\n", False)):
+        b._last_cmd = Command("type", {"text": text.replace("\\n", chr(10))}, "type")
+        assert b._cell_open() is still_open

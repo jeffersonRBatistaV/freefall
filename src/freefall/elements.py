@@ -16,6 +16,7 @@ screenshot does not show reaches a model through the table.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import unicodedata
 from collections.abc import Iterator
@@ -155,6 +156,22 @@ class ElementTable:
                 s += f" = {quote(value[:PROMPT_VALUE_CHARS])}"
             parts.append(s)
         return "; ".join(parts)
+
+
+_CELL = re.compile(r"[A-Z]{1,3}[1-9]\d{0,6}(:[A-Z]{1,3}[1-9]\d{0,6})?$")
+
+
+def name_box(table) -> tuple[str, int, int] | None:
+    """(selected cell, x, y) of a spreadsheet's name box: the topmost field
+    that reads like "B5". Its number changes with every cell, its place not."""
+    boxes = []
+    for el in table.elements.values() if table else ():
+        said = str(el.get("value") or el.get("title") or el.get("label") or "").strip()
+        if el["role"] in ("field", "combobox", "AXTextField", "AXComboBox") and _CELL.match(said):
+            if el["y"] < table.height / 3:
+                boxes.append((said, el["x"] + el["w"] // 2, el["y"] + el["h"] // 2))
+    # The leftmost of the two at one height is the text, not its arrow.
+    return min(boxes, key=lambda b: (b[2], b[1]), default=None)
 
 
 def parse_table(data: dict) -> ElementTable:
