@@ -107,3 +107,11 @@ def test_app_skips_just_the_repeated_line_and_finishes_the_check(rest):
             await s.close()
 
     asyncio.run(run())
+
+
+def test_typing_the_same_thing_in_a_cycle_stops():
+    # Live: a form refused a phone number and the same number went in for five minutes.
+    one, two = 'click 1 1\ntype "+54 11 5550"\n', "click 30 30\n"
+    brain, _, _, _ = _live([one, two] * 10, max_turns=20)
+    result = asyncio.run(brain.run("save the profile"))
+    assert result.status == "stuck" and "same thing 5 times" in result.error and "5550" not in result.error

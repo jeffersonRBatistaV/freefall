@@ -282,7 +282,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
             AxAction::Focus => true,
             // Press on a field plans to Focus (below): same refusal.
             AxAction::Press => matches!(role(e.control_type), "field" | "combobox" | "document"),
-            AxAction::Insert(_) => false,
+            AxAction::Insert(_) | AxAction::Replace(_) => false,
         };
         if wants_focus {
             return Err("background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode".into());
@@ -305,7 +305,8 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
             let current = current.ok_or("bad_command: could not read the current field value")?;
             UiaAct::SetValue(format!("{current}{text}"))
         }
-        AxAction::Insert(_) => return Err("bad_command: element takes no text".into()),
+        AxAction::Replace(text) if p.value => UiaAct::SetValue(text.clone()),
+        AxAction::Insert(_) | AxAction::Replace(_) => return Err("bad_command: element takes no text".into()),
     })
 }
 
@@ -521,6 +522,9 @@ mod tests {
         let empty = plan_act(field, &insert, Some(""), false).unwrap();
         assert_eq!(empty, UiaAct::SetValue("lo".into()));
         assert!(plan_act(field, &insert, None, false).is_err());
+        let replace = AxAction::Replace("new".into());
+        assert_eq!(plan_act(field, &replace, Some("old"), true).unwrap(), UiaAct::SetValue("new".into()));
+        assert!(plan_act(pw, &replace, None, true).is_err());
         assert!(plan_act(pw, &AxAction::Insert("secret".into()), None, false).is_err());
         assert!(plan_act(pw, &AxAction::Press, None, false).is_err());
         let mut check = UiaElement {

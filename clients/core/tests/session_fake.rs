@@ -267,6 +267,64 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
 }
 
 #[test]
+fn a_capture_that_fails_for_a_moment_does_not_end_the_session() {
+    let open = |failing| {
+        let (client_end, brain_end) = mem_pair();
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
+        let (mut backends, _) = fakes::backends(None);
+        backends.capture = Box::new(fakes::FakeCapture { failing, ..Default::default() });
+        let mut c = Client::new(ClientConfig::new("freefall-windows/0.1"), client_end, backends);
+        c.start(T).unwrap();
+        (c, brain)
+    };
+    let (mut c, _brain) = open(3);
+    assert_eq!((0..4).map(|_| c.capture_once().unwrap()).collect::<Vec<_>>(), [false, false, false, true]);
+    let (mut c, _brain) = open(99);
+    assert!((0..12).any(|_| c.capture_once().is_err()), "one that never works is reported");
+}
+
+#[test]
+fn background_select_all_then_type_replaces_a_field_on_windows() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    c.cfg.platform = Some("windows".into());
+    let field = AxNode {
+        role: "field".into(),
+        title: Some("Phone".into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [300, 400, 200, 30],
+        ..Default::default()
+    };
+    h.tree.borrow_mut().push(field);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+    let line = |id: &str, l: &str| json!({"cmd_id": id, "line": l, "frame_seq": 1, "mode": "background"});
+    let el = json!({"table": "t1", "n": 1});
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            line("c1", "click 350 415"),
+            line("c2", "press ctrl+a"),
+            line("c3", "type \"+54 1\""),
+            line("c4", "type \"2\""),
+            line("c5", "press ctrl+a"),
+            line("c6", "press delete"),
+            line("c7", "press ctrl+a"),
+            {"cmd_id": "c8", "line": "type #1 \"x\"", "frame_seq": 1, "mode": "background", "element": el},
+            {"cmd_id": "c9", "line": "type #1 \"y\"", "frame_seq": 1, "mode": "background", "element": el},
+        ]),
+    );
+    assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
+    let acts: Vec<AxAction> = h.acted.borrow().iter().map(|(_, a)| a.clone()).collect();
+    let replace = |t: &str| AxAction::Replace(t.into());
+    assert_eq!(acts, [replace("+54 1"), replace(""), replace("x"), AxAction::Insert("y".into())]);
+}
+
+#[test]
 fn background_refuses_focus_stealing_element_lines_and_says_why() {
     // #747: in Background mode a focus line, or a press on a text field (which
     // focuses it), would pull the target to the front. The client refuses it

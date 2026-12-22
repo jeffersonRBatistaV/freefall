@@ -38,6 +38,8 @@ pub enum AxAction {
     Press,
     Focus,
     Insert(String),
+    /// Set the field to exactly this text (Background's select all, then type).
+    Replace(String),
 }
 
 pub trait Accessibility {

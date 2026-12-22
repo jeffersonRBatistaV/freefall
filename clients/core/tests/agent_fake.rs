@@ -147,6 +147,29 @@ fn memory_goes_after_consent_and_again_when_it_changes() {
     worker.join().unwrap();
 }
 
+#[test]
+fn a_request_typed_before_consent_runs_after_it_and_stop_takes_it_back() {
+    let (cmds, events, mut brain, worker) = start("held");
+    wait_for(&events, |e| matches!(e, Event::ConsentNeeded { .. }));
+    cmds.send(Command::Text("never mind this".into())).unwrap();
+    cmds.send(Command::Stop).unwrap();
+    cmds.send(Command::Text("open settings".into())).unwrap();
+    assert!(
+        !brain.frame_within(Duration::from_millis(300)),
+        "no frame before consent"
+    );
+    cmds.send(Command::Consent(true)).unwrap();
+    let data = loop {
+        let (kind, data) = brain.next_event();
+        if kind == "input.text.append" {
+            break data;
+        }
+    };
+    assert_eq!(data["text"], "open settings");
+    cmds.send(Command::Quit).unwrap();
+    worker.join().unwrap();
+}
+
 fn wait_for(events: &Receiver<Event>, want: impl Fn(&Event) -> bool) -> Event {
     loop {
         let e = events.recv_timeout(T).expect("no such event");

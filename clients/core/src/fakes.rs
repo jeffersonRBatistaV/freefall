@@ -21,6 +21,8 @@ pub struct FakeCapture {
     /// The owner the next frames report (Private mode). None = full screen.
     pub owner: Option<TargetBinding>,
     pub grabs: Rc<RefCell<u32>>,
+    /// How many of the first grabs fail.
+    pub failing: u32,
 }
 
 impl FakeCapture {
@@ -36,6 +38,7 @@ impl FakeCapture {
             windows: Vec::new(),
             owner: None,
             grabs: Rc::new(RefCell::new(0)),
+            failing: 0,
         }
     }
 }
@@ -63,6 +66,9 @@ impl Capture for FakeCapture {
     }
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         *self.grabs.borrow_mut() += 1;
+        if *self.grabs.borrow() <= self.failing {
+            return Err("capture: window item: gone".into());
+        }
         // The fixture stands in for whatever the plan allows; Private-mode
         // frames report the owner the test set.
         let owner = if plan.keep.is_some() { self.owner } else { None };
@@ -94,6 +100,7 @@ impl Accessibility for FakeAccessibility {
             AxAction::Press => "ax-press",
             AxAction::Focus => "ax-focus",
             AxAction::Insert(_) => "ax-insert",
+            AxAction::Replace(_) => "ax-value",
         })
     }
 }

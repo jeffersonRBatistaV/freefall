@@ -190,26 +190,31 @@ fn serve_on<T: Transport>(
         disclosure: disclosure::line(&created, &disclosure::env_base_url),
         mode: c.cfg.mode,
     });
-    if !settle_consent(setup.consent_path, &recipients, commands, emit)? {
+    let Some(held) = settle_consent(setup.consent_path, &recipients, commands, emit)? else {
         return Ok(());
-    }
+    };
     emit(Event::Ready);
     let mut session = Session::new(c);
     session.always = setup.share_for_tools;
     if !setup.memory.trim().is_empty() {
         session.c.set_memory(&setup.memory)?;
     }
+    for cmd in held {
+        session.command(cmd, emit)?;
+    }
     session.serve(commands, emit)
 }
 
-/// Ask once per new set of recipients, as the command line does. Ok(false)
-/// when the app quit or the user said no.
+/// Ask once per new set of recipients, as the command line does. None when
+/// the app quit; else what the user asked meanwhile, to run now that they
+/// agreed (it used to be dropped, and the app waited for an answer forever).
 fn settle_consent(
     path: Option<std::path::PathBuf>,
     recipients: &[String],
     commands: &Receiver<Command>,
     emit: &mut impl FnMut(Event),
-) -> Result<bool, String> {
+) -> Result<Option<Vec<Command>>, String> {
+    let mut held = Vec::new();
     // The gate's question goes to the app; its answer comes back as a command.
     let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
     let (answer_tx, answer_rx) = std::sync::mpsc::channel::<Option<String>>();
@@ -231,7 +236,7 @@ fn settle_consent(
             return worker
                 .join()
                 .map_err(|_| "the consent check failed".to_string())?
-                .map(|()| true);
+                .map(|()| Some(held));
         }
         if let Ok(question) = ask_rx.try_recv() {
             emit(Event::ConsentNeeded {
@@ -246,8 +251,17 @@ fn settle_consent(
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => {
                 let _ = answer_tx.send(None);
                 let _ = worker.join();
-                return Ok(false);
+                return Ok(None);
             }
+            // Stop also takes back what was asked and has not started.
+            Ok(Command::Stop) => held.retain(|c| matches!(c, Command::Memory(_) | Command::MemoryReset(_))),
+            Ok(
+                cmd @ (Command::Text(_)
+                | Command::Audio(_)
+                | Command::AudioEnd(_)
+                | Command::Memory(_)
+                | Command::MemoryReset(_)),
+            ) => held.push(cmd),
             Ok(other) => emit(Event::Log {
                 line: format!("ignored before consent: {}", command_name(&other)),
             }),

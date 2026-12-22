@@ -101,6 +101,7 @@ RETARGET_POLL_S = 0.05
 # Turns in a row whose every line was refused before a run stops as stuck
 # (public #1226): a refused line never reaches the client, so the screen
 # cannot change and more turns only repeat the refusal.
+TYPED_CYCLE_LIMIT = 5  # turns that type exactly the same before the run is stuck
 REFUSED_TURNS_LIMIT = 3
 REFUSED_STUCK = "every line was refused"
 # Told after an app opened in Background mode (the client said `open: app`).
@@ -534,6 +535,7 @@ class Brain:
         self._steers = 0  # messages the user sent while the task ran (steer)
         self._double_holds = 0  # turns in a row that only tried that batch again
         self._double_blocked: list[str] = []
+        self._typed_turns: dict[tuple[str, ...], int] = {}
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -601,6 +603,7 @@ class Brain:
         self._done_summary = None
         # A step the user now asks for again is not a mistaken repeat.
         self._effective, self._prev_actions = [], []
+        self._typed_turns = {}
         self._repeat_streak = self._double_holds = 0
         self._log("steer")
 
@@ -2110,6 +2113,20 @@ class Brain:
             )
             return False
         self._double_holds = 0
+        # A cycle: the same typing coming back again and again, with other
+        # turns between (live: a form that kept refusing the same phone number).
+        if any(a.startswith(("type ", "write ")) for a in acts):
+            seen = self._typed_turns[tuple(acts)] = self._typed_turns.get(tuple(acts), 0) + 1
+            if seen >= TYPED_CYCLE_LIMIT:
+                result.status = "stuck"
+                result.error = f"typed the same thing {seen} times without finishing the task"
+                return True
+            if seen == TYPED_CYCLE_LIMIT - 2:
+                self.feedback.append(
+                    f"You have now typed exactly the same thing in {seen} different turns and it did not work. Read "
+                    "what the fields hold and any error message on the screen, word by word, and write something "
+                    "different that follows it. If you cannot, tell the user with say what is refused."
+                )
         # Not tied to `moved`: the frame that shows the effect can arrive
         # after the turn ends (live: Background on Calculator).
         self._effective = list(acts) if len(acts) >= 2 else []

@@ -54,6 +54,7 @@ impl<S: Source> Accessibility for AtspiAx<S> {
             AxAction::Press => self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press"),
             AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
             AxAction::Insert(text) => self.src.insert_text(&found, text).map(|_| "ax-insert"),
+            AxAction::Replace(_) => Err("bad_command: replacing a field's text is not supported here".into()),
         }
     }
 }

@@ -378,17 +378,18 @@ RECOVERY_HINTS = {
     "off_target_app": "this session is limited to one app, so another app or a folder cannot be opened. Do the "
     "task inside the shared app, or tell the user with say what you need them to share.",
     "off_target_window": "that point is not on the app's own window here (another window may cover it). Act on "
-    "the listed elements instead: type #N \"text\" to replace a field's text, press #N for a button.",
+    "the listed elements instead: type #N \"text\" adds to a field's text, press #N presses a button.",
     "background_shortcut": "Background mode on Windows cannot send shortcuts (ctrl, alt, win), so it cannot "
-    "select all, copy or paste. Finish what you can without them; if the task needs one, end with say telling the "
+    "copy or paste. The one exception: press ctrl+a and then type replaces the whole text of a field. Finish what you can without them; if the task needs one, end with say telling the "
     "user, in their language, that this step needs Drive mode.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
     "off_target_element": "that element is not in the app you are working in. Use the elements listed this turn.",
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
-    "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
+    "does. Click it by its position, or type into it with type #N (press ctrl+a on the line before to replace "
+    "what it holds); if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
 }
-MAX_RECOVERIES = 2  # refusals in a row before the task stops
+MAX_RECOVERIES = 4  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
 

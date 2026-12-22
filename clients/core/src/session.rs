@@ -136,6 +136,8 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
     }
 }
 
+const MAX_FAILED_GRABS: u32 = 10;
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -173,11 +175,18 @@ pub struct Client<T: Transport> {
     audio_seq: u32,
     /// Drawings for the app's overlay, oldest first.
     pub drawn: Vec<Drawing>,
+    /// Background on Windows: the text field the last click landed on, and
+    /// whether `ctrl+a` selected it. Posted messages carry no modifiers, so
+    /// "select all, then type" sets the field's value instead.
+    field: Option<AxElement>,
+    selected: bool,
     /// Password fields on screen at the last frame, in global pixels: no
     /// drawing covers one. Only their frames are kept.
     secure: Vec<[f64; 4]>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
+    /// Captures that failed in a row.
+    failed_grabs: u32,
 }
 
 fn secure_rects(nodes: &[privacy::AxNode], map: &Mapping, out: &mut Vec<[f64; 4]>) {
@@ -221,8 +230,11 @@ impl<T: Transport> Client<T> {
             pending_confirms: Vec::new(),
             audio_seq: 0,
             drawn: Vec::new(),
+            field: None,
+            selected: false,
             secure: Vec::new(),
             refusals: Vec::new(),
+            failed_grabs: 0,
         }
     }
 
@@ -452,7 +464,18 @@ impl<T: Transport> Client<T> {
         // Commands run in this same loop, so every input acknowledged so far
         // was posted before this instant and none during the grab.
         let captured = self.now();
-        let frame = self.b.capture.grab(display, &plan)?;
+        let frame = match self.b.capture.grab(display, &plan) {
+            Ok(f) => f,
+            // A window that opened or closed at this instant: the next frame
+            // shows the new layout. Only a capture that keeps failing ends it.
+            Err(e) if self.failed_grabs < MAX_FAILED_GRABS => {
+                self.failed_grabs += 1;
+                self.log.push(format!("no frame: {e}"));
+                return Ok(false);
+            }
+            Err(e) => return Err(e),
+        };
+        self.failed_grabs = 0;
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             self.log
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
@@ -682,6 +705,13 @@ impl<T: Transport> Client<T> {
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        if self.cfg.mode == Mode::Background
+            && self.cfg.platform.as_deref() == Some("windows")
+            && let Some(target) = target
+            && let Some(done) = self.replace_field(c, &line, target)
+        {
+            return done;
+        }
         if line.is_element() {
             return self.run_element(c, &line);
         }
@@ -831,6 +861,66 @@ impl<T: Transport> Client<T> {
         Ok(observed)
     }
 
+    /// Background's select all. None: the line runs as usual.
+    fn replace_field(&mut self, c: &WireCommand, line: &Line, target: TargetBinding) -> Option<Result<Value, String>> {
+        let editable = |e: &AxElement| matches!(e.role.as_str(), "field" | "combobox");
+        if let Line::Press { keys } = line
+            && let [m, a] = keys.as_slice()
+            && matches!(m.as_str(), "ctrl" | "control")
+            && a == "a"
+        {
+            // Without a field there is nothing it could select: refused as before.
+            let any = self.field.is_some() || self.tables.back().is_some_and(|(_, t, _)| t.iter().any(editable));
+            self.selected = any;
+            return any.then(|| Ok(json!({ "via": "ax-value" })));
+        }
+        let selected = std::mem::take(&mut self.selected);
+        let text = match line {
+            Line::Click { x, y, .. } | Line::Double { x, y } => {
+                self.field = self.tables.back().and_then(|(_, t, _)| {
+                    t.iter()
+                        .filter(|e| editable(e) && *x >= e.x && *y >= e.y && *x < e.x + e.w && *y < e.y + e.h)
+                        .min_by_key(|e| e.w * e.h)
+                        .cloned()
+                });
+                return None;
+            }
+            Line::TypeElement { text, .. } if selected => {
+                let r = c.element.as_ref()?;
+                let (_, t, _) = self.tables.iter().find(|(t, _, _)| *t == r.table)?;
+                self.field = t.iter().find(|e| e.n == Some(r.n)).cloned();
+                text.clone()
+            }
+            Line::Type { text } if selected => text.clone(),
+            Line::Press { keys } if selected && matches!(keys.as_slice(), [k] if k == "delete" || k == "backspace") => {
+                String::new()
+            }
+            _ => return None,
+        };
+        let field = self.field.clone()?;
+        Some(self.set_field(target, &field, text))
+    }
+
+    fn set_field(&mut self, target: TargetBinding, field: &AxElement, text: String) -> Result<Value, String> {
+        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let tree = self.b.ax.tree(target, m.region, m.frame)?;
+        // The same field; an error message above it may have moved it.
+        let now = privacy::element_table(&tree, target, m.frame)
+            .0
+            .into_iter()
+            .filter(|e| {
+                (&e.role, &e.title, &e.label, &e.placeholder, &e.id)
+                    == (&field.role, &field.title, &field.label, &field.placeholder, &field.id)
+            })
+            .min_by_key(|e| (e.x - field.x).abs() + (e.y - field.y).abs())
+            .ok_or("stale_target")?;
+        if now.enabled == Some(false) {
+            return Err("element_disabled".into());
+        }
+        let via = self.b.ax.act(target, &now, &AxAction::Replace(text))?;
+        Ok(json!({ "via": via, "element": { "role": now.role, "title": now.title, "label": now.label } }))
+    }
+
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
         // The bound target, or (full screen) the app the table listed.
@@ -900,7 +990,7 @@ impl<T: Transport> Client<T> {
             let verb = match action {
                 AxAction::Press => "press",
                 AxAction::Focus => "focus",
-                AxAction::Insert(_) => "insert",
+                AxAction::Insert(_) | AxAction::Replace(_) => "insert",
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
