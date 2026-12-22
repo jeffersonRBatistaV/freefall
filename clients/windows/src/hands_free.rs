@@ -145,4 +145,23 @@ mod tests {
         assert!(l.deaf());
         assert!(!l.deaf());
     }
+
+    /// Two recorded sentences with a long pause between them.
+    /// `FREEFALL_SPEECH_WAV`: 24 kHz mono PCM16.
+    #[test]
+    #[ignore = "needs a recording"]
+    fn a_recording_splits_into_its_sentences() {
+        let wav = std::fs::read(std::env::var("FREEFALL_SPEECH_WAV").unwrap()).unwrap();
+        let mut l = Listener::default();
+        let mut seen = Vec::new();
+        for (i, b) in wav[44..].chunks(4800).enumerate() {
+            match l.hear(b.to_vec()) {
+                Some(Heard::Start(_)) => seen.push(format!("start {i}")),
+                Some(Heard::End) => seen.push(format!("end {i}")),
+                _ => {}
+            }
+        }
+        println!("{seen:?}");
+        assert_eq!(seen.len(), 4, "{seen:?}");
+    }
 }
