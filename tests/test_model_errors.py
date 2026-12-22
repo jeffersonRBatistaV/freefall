@@ -175,7 +175,7 @@ def test_brain_names_the_model_when_its_call_fails(monkeypatch):
     detail = "ConnectError: refused, key [redacted] (llm.example)"
     assert (
         result.error
-        == f"Check your connection or proxy, then try again. (the model call failed after one retry: {detail})"
+        == f"Check your connection or proxy, then try again. (the model call failed after 4 retries: {detail})"
     )
     message = failure_message(result)
     assert message == f"Model call failed (fake:scripted): {result.error}"

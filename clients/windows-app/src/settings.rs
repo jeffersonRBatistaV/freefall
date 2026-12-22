@@ -22,6 +22,8 @@ pub struct Settings {
     pub mode: String,
     /// The app Private and Background mode bind to (executable name).
     pub private_app: String,
+    /// More apps a Background or Private task may move to.
+    pub more_apps: Vec<String>,
     /// Share only `private_app`, in every mode.
     pub private_only: bool,
     /// Drive was allowed by typing "drive" in Settings.
@@ -54,6 +56,7 @@ impl Default for Settings {
             stt_language: String::new(),
             mode: "dry-run".into(),
             private_app: String::new(),
+            more_apps: Vec::new(),
             private_only: false,
             drive_allowed: false,
             share_for_tools: false,

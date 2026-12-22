@@ -22,11 +22,12 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
     IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
+    UIA_HelpTextPropertyId, UIA_ListItemControlTypeId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
     UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
     UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId, UIA_WindowIsModalPropertyId,
 };
+use windows::Win32::System::Variant::VARIANT;
 use windows::core::BSTR;
 
 use super::probe;
@@ -201,6 +202,79 @@ impl WinAx {
     }
 }
 
+/// A drop-down that only takes one of its options says nothing when it drops
+/// a text: "Elige…" plus "Ana Ruiz" was reported as typed, and the form went
+/// out without it. Tried once more as the whole value, then refused.
+fn choose(uia: &IUIAutomation, live: &IUIAutomationElement, before: &str, text: &str) -> Result<(), String> {
+    // SAFETY: ValuePattern on a live, non-password element of the target.
+    let value = || unsafe {
+        live.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .and_then(|p| p.CurrentValue())
+            .map(|v| v.to_string())
+    };
+    let took = || {
+        for _ in 0..6 {
+            // Unreadable or gone: the app took it (a page that moved on).
+            if value().map_or(true, |v| v != before) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        before == text // it was already the value
+    };
+    if took() {
+        return Ok(());
+    }
+    // SAFETY: as above.
+    let set = unsafe {
+        live.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .and_then(|p| p.SetValue(&BSTR::from(text)))
+    };
+    if set.is_ok() && took() {
+        return Ok(());
+    }
+    if pick(uia, live, text).is_ok_and(|found| found) && took() {
+        return Ok(());
+    }
+    Err("bad_command: the list did not take that text".into())
+}
+
+/// Open the list, press the option with that name, close it again.
+fn pick(uia: &IUIAutomation, live: &IUIAutomationElement, text: &str) -> windows::core::Result<bool> {
+    // SAFETY: pattern calls on a live element of the target and its options.
+    unsafe {
+        let list = live.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)?;
+        list.Expand()?;
+        let item = VARIANT::from(UIA_ListItemControlTypeId.0);
+        let items = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &item)?;
+        let want = text.trim().to_lowercase();
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let all = live.FindAll(TreeScope_Subtree, &items)?;
+            for i in 0..all.Length()? {
+                let option = all.GetElement(i)?;
+                if option.CurrentName()?.to_string().trim().to_lowercase() != want {
+                    continue;
+                }
+                if !option.CurrentIsEnabled()?.as_bool() {
+                    break;
+                }
+                if let Ok(p) = option.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+                    p.Invoke()?;
+                } else {
+                    option
+                        .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)?
+                        .Select()?;
+                }
+                let _ = list.Collapse(); // often closed by the choice
+                return Ok(true);
+            }
+        }
+        let _ = list.Collapse();
+        Ok(false)
+    }
+}
+
 fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
     let r = e.rect;
     e.rect = uia::frame_rect([r[0] as f64, r[1] as f64, r[2] as f64, r[3] as f64], region, frame);
@@ -297,6 +371,12 @@ impl Accessibility for WinAx {
             }
         }
         .map_err(err("act"))?;
+        if let (UiaAct::SetValue(_), AxAction::Insert(text) | AxAction::Replace(text)) = (&act, action)
+            && e.control_type == uia::control::COMBO_BOX
+            && !text.is_empty()
+        {
+            choose(&self.uia, &live, current.as_deref().unwrap_or_default(), text)?;
+        }
         Ok(act.via())
     }
 }

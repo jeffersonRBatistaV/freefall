@@ -22,6 +22,8 @@ pub trait Capture {
     /// coordinates (X11) or cannot change (portal snapshots). The session
     /// calls this at the top of every capture cycle.
     fn refresh(&mut self) {}
+    /// Private mode moved to another app the user chose (`ClientConfig::apps`).
+    fn bind(&mut self, _target: TargetBinding) {}
     fn displays(&self) -> Vec<DisplayInfo>;
     /// `[x, y, w, h]` of a display in global points.
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
@@ -101,6 +103,10 @@ pub trait Launcher {
     /// with the code the brain knows (open_not_found, open_scheme_refused,
     /// open_invalid_url).
     fn open(&mut self, name: &str, forward: bool) -> Result<Opened, String>;
+    /// The running instance of an app, by executable name.
+    fn find(&mut self, _name: &str) -> Result<TargetBinding, String> {
+        Err("open_not_found".into())
+    }
 }
 
 /// Every OS seam a client needs, boxed so the session is OS-neutral.

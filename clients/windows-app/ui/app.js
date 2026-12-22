@@ -109,6 +109,36 @@ async function refreshApps() {
     pick.append(el("option", { value: a.name }, label));
   }
   pick.value = s.private_app || "";
+  renderMoreApps(apps);
+}
+
+// The other apps a task may move to, when it is limited to the ones picked.
+function renderMoreApps(apps) {
+  const s = snap.settings;
+  const more = s.more_apps || [];
+  const box = $("more-apps");
+  box.hidden = !s.private_app || !(s.mode === "background" || s.private_only);
+  const title = () => {
+    const n = (s.more_apps || []).filter((a) => a !== s.private_app).length;
+    $("more-apps-title").textContent = n ? t("moreAppsN", { n }) : t("moreApps");
+  };
+  title();
+  if (!apps) return;
+  const names = [...new Set([...apps.map((a) => a.name), ...more])].filter((n) => n !== s.private_app);
+  $("more-apps-list").replaceChildren(...names.map((name) => {
+    const tick = el("input", { type: "checkbox", checked: more.includes(name) });
+    tick.addEventListener("change", async () => {
+      const on = [...$("more-apps-list").querySelectorAll("input")].flatMap((c, i) => (c.checked ? [names[i]] : []));
+      if (on.length > 7) { tick.checked = false; notice(t("moreAppsMax")); return; }
+      try {
+        await call("set_mode", { mode: s.mode, privateApp: s.private_app, privateOnly: s.private_only || false, moreApps: on });
+        s.more_apps = on;
+      } catch (e) { tick.checked = !tick.checked; notice(String(e)); }
+      title();
+    });
+    const title = apps.find((a) => a.name === name)?.title;
+    return el("label", { class: "check" }, tick, el("span", {}, name, title ? el("small", {}, title.slice(0, 60)) : null));
+  }));
 }
 
 async function setMode(mode, app) {
@@ -118,6 +148,7 @@ async function setMode(mode, app) {
   s.mode = mode;
   s.private_app = app;
   renderMain();
+  refreshApps();
 }
 
 // ---------- the feed ----------

@@ -195,6 +195,10 @@ def self_test(browser: str, page: str, size: tuple[int, int]) -> list[tuple[str,
         dom, _ = run_browser(
             browser, path.as_uri(), "--dump-dom", f"--window-size={size[0]},{size[1]}", "--virtual-time-budget=10000"
         )
+    return test_rows(dom)
+
+
+def test_rows(dom: str) -> list[tuple[str, bool]]:
     m = re.search(r'<pre id="freefall-selftest">(.*?)</pre>', dom, re.S)
     try:
         rows = json.loads(html.unescape(m.group(1))) if m else []

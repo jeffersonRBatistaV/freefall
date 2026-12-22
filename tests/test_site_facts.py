@@ -37,7 +37,20 @@ STALE = [
     "1,200+",
     "190+ forks",
     "Freefall is built from source today",
+    # Star and fork counts from 17 Dec 2026: Freefall, Opensky, DeskDive.
+    "24,000+",
+    "4,300+ forks",
+    "4,400+ stars",
+    "2,000+ stars, 226 forks",
 ]
+
+# A star or fork count, such as "38,000+ GitHub stars" or "530+ forks".
+COUNT = re.compile(r"\b\d[\d,]*(\+?)\s+(?:GitHub\s+)?(?:stars|forks)\b")
+# "As of 21 Dec 2026" or "(21 Dec 2026)".
+DATED = re.compile(r"(?:\b[Aa]s of |\()\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) 20\d\d\b")
+# How far, in page text without tags, a count may sit from its date: the same
+# sentence, or a table row under a dated caption.
+NEAR = 1500
 
 
 def pages():
@@ -54,6 +67,22 @@ def test_no_page_repeats_pre_release_platform_facts():
     assert found == []
 
 
+def test_star_and_fork_counts_are_rounded_down_with_a_plus_and_dated():
+    """Counts move daily, so each one reads as a floor ("4,900+") with a date near it."""
+    bare, undated = [], []
+    for p in pages():
+        # A space for each tag, so table cells do not run together ("forks39,000+").
+        text = re.sub(r"<[^>]+>", " ", p.read_text(encoding="utf-8"))
+        for m in COUNT.finditer(text):
+            where = f"{p.relative_to(SITE)}: {m.group(0)}"
+            if not m.group(1):
+                bare.append(where)
+            if not DATED.search(text[max(0, m.start() - NEAR) : m.end() + NEAR]):
+                undated.append(where)
+    assert bare == []
+    assert undated == []
+
+
 def test_comparison_pages_answer_first_with_all_three_platforms():
     for rel in ANSWER_FIRST:
         text = (SITE / rel).read_text(encoding="utf-8")
@@ -61,6 +90,20 @@ def test_comparison_pages_answer_first_with_all_three_platforms():
         first = re.search(r"<p[^>]*>(.*?)</p>", after_h1, re.S).group(1)
         assert "Freefall" in first, rel
         assert "Mac, Windows and Linux" in first, rel
+
+
+def test_platform_pages_name_the_downloads_first_and_give_install_steps():
+    """AI answers for Windows, Linux and Opensky questions quote the first paragraph."""
+    for rel in (
+        f"openai-{VENDOR}-alternative-windows/index.html",
+        f"openai-{VENDOR}-alternative-linux/index.html",
+        "freefall-vs-opensky/index.html",
+    ):
+        text = (SITE / rel).read_text(encoding="utf-8")
+        first = re.search(r"<p[^>]*>(.*?)</p>", text.split("</h1>", 1)[1], re.S).group(1)
+        assert "Freefall-windows-x64.msi" in first, rel
+        assert "Freefall-linux-x86_64.AppImage" in first, rel
+        assert 'id="install"' in text, rel
 
 
 def test_home_page_has_a_dated_whats_new_linking_the_release():

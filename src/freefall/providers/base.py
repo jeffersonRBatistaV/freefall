@@ -80,6 +80,9 @@ class ProviderError(RuntimeError):
 BLIP_STATUS = frozenset({429, 500, 502, 503, 504})
 BLIP_WAIT_S = 1.0
 BLIP_MAX_WAIT_S = 5.0
+# Waits before each new try of a turn that ran nothing: a long task outlives a
+# connection that is down for a minute.
+BLIP_WAITS_S = (0.0, 5.0, 15.0, 30.0)
 _HTTP_STATUS = re.compile(r"\bHTTP (\d{3})\b")
 
 
@@ -129,6 +132,28 @@ def blip_delay(exc: BaseException) -> float | None:
         if _network(e):
             return BLIP_WAIT_S
     return None
+
+
+async def until_dropped(stream, dropped: list[str], ran):
+    """The stream, ended quietly when its connection drops after lines of it
+    ran (`ran()` > 0): those are done, and the turn after goes on from them.
+    The reason goes in `dropped`. Any other failure is raised."""
+    try:
+        async for chunk in stream:
+            yield chunk
+    except Exception as exc:
+        if not ran() or blip_delay(exc) is None:
+            raise
+        dropped.append(type(exc).__name__)
+
+
+def blip_tries(exc: BaseException) -> int:
+    """How often to plan the turn again: once for a model that took too long
+    (the next try takes as long), more for a connection that dropped."""
+    import httpx
+
+    slow = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout)
+    return 1 if any(isinstance(e, slow) for e in _chain(exc)) else len(BLIP_WAITS_S)
 
 
 def next_step(exc: BaseException) -> str | None:

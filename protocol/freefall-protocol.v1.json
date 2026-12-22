@@ -143,6 +143,7 @@
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
         "input_backend": {"type": "string", "maxLength": 64},
         "target_app": {"type": ["string", "null"], "maxLength": 256},
+        "apps": {"type": "array", "maxItems": 8, "items": {"type": "string", "maxLength": 256}, "description": "The apps the user lets this session move between with open \"Name\", target_app included. The acknowledgement of such an open carries observed.target_app, the app now captured and acted on. Absent: only target_app."},
         "capabilities": {"type": "array", "items": {"type": "string"}},
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},

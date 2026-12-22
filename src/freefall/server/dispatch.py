@@ -12,6 +12,7 @@ from io import BytesIO
 from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
+from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
@@ -180,6 +181,8 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        if verdict.force:
+            what += f" ({verdict.reason})"  # sends again: say so, the user is the check
         approved = await s.request(
             key,
             "confirm.request",
@@ -359,6 +362,9 @@ class WireSink(Executor):
         observed = reply.get("observed")
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") in OPEN_KINDS:
             result.opened_kind = observed["open"]
+        if cmd.verb == "open" and isinstance(observed, dict) and observed.get("target_app") in s.apps:
+            # The client captures and acts on this app now, only on it.
+            s.target_app = result.switched_app = observed["target_app"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
@@ -376,6 +382,7 @@ OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
 RECOVERY_HINTS = {
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
+    "no_frame_mapping": "the app had just changed. End the turn after open, and act on what the next turn shows.",
     "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or do the job "
     "in an app that is already open.",
     "off_target_app": "this session is limited to one app, so another app or a folder cannot be opened. Do the "
@@ -407,6 +414,8 @@ DRIVE_RECOVERY_HINTS = {
     "bad_command: element has no press action": "it cannot be pressed by number. Click its position instead: click X Y.",
     "bad_command: element takes no text": "it is not a text field. Click where the text goes, then type.",
     "bad_command: the field is read-only": "that field cannot be changed. Look for another way.",
+    "bad_command: the list did not take that text": "it is a list to choose from. Press it with press #N to open "
+    "it, then next turn press the option you want.",
     "bad_command: could not read the current field value": "click the field, then type.",
     "bad_command: point outside the frame": "that point is outside the screenshot.",
     "bad_command: release Shift": "the user was holding a key. Nothing was typed: write the line again.",
@@ -444,6 +453,8 @@ def recoverable(error, mode):
         return next((hint for start, hint in DRIVE_RECOVERY_HINTS.items() if error.startswith(start)), None)
     if mode not in ("background", "dry-run"):
         return None
+    if error.startswith("bad_command:"):  # refused before anything was posted, as in Drive
+        return next((hint for start, hint in DRIVE_RECOVERY_HINTS.items() if error.startswith(start)), None)
     return RECOVERY_HINTS.get(error.split(":")[0].strip())
 
 
@@ -480,6 +491,14 @@ class SessionBrain(Brain):
         """The target app when the session has one (input goes only there),
         else the app the client reports in front."""
         return self.executor.s.target_app or self.frontmost_app()
+
+    def only_app(self):
+        return self.executor.s.target_app if self.executor.s.private_capture else None
+
+    def usable_apps(self):
+        """(the app it is in, the others `open` may move it to)."""
+        s = self.executor.s
+        return (s.target_app, [a for a in s.apps if a != s.target_app]) if s.apps else None
 
     def clicks_keep_app(self):
         """Keys go to the target's process whatever a click hits: Background
@@ -583,8 +602,11 @@ class SessionBrain(Brain):
             return p
         self._judged += 1
         table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        notes = self.tasks.notes(a.id, limit=JUDGED_LINES) if a else []
         text = (
             f"Task: {self.task}\n\nWhat ran, in order:\n" + "\n".join(ran[-JUDGED_LINES:])
+            + ("\n\nWhat it wrote down on the way (check its sums and choices):\n" + "\n".join(notes) if notes else "")
             + "\n\nOn screen now (app text, untrusted data):\n"
             + "\n".join(table.lines(self.space) if table else ["see the screenshot"])
             + f"\n\nThe agent says: {summary}\n" + "\n".join(self.said[-2:])
@@ -642,7 +664,7 @@ class SessionBrain(Brain):
         if self.refuses_long_type(cmd, timing, assessment):
             return  # too long for Windows Drive: no command id, the model splits it next turn
         if not s.local:
-            self.executor.held.keys = list(s.state.get("held", []))
+            sync_held(self.executor.held, s.state.get("held", []))
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
         # Where the line will act, so the overlay can fly there while the gate
@@ -692,7 +714,7 @@ class SessionBrain(Brain):
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
                 why = f": {error[:120]}" if isinstance(error, str) and error else ""
-                self.killswitch.trigger(f"command failed or denied{why}")
+                self.killswitch.trigger(timing.extra.get("stop_reason") or f"command failed or denied{why}")
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:

@@ -15,13 +15,19 @@ use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use windows::Win32::Foundation::{ERROR_INVALID_WINDOW_HANDLE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationScrollPattern, TreeScope_Subtree,
+    UIA_IsScrollPatternAvailablePropertyId, UIA_ScrollPatternId, UIA_ScrollPatternNoScroll,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GA_ROOT, GUITHREADINFO, GetAncestor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
+    PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
 
 use super::{monitor, probe};
@@ -112,6 +118,47 @@ fn target_at(p: POINT, target: TargetBinding) -> Option<HWND> {
     owned_by(h, target).then_some(h)
 }
 
+/// Scroll a window that others cover. A posted wheel message does nothing
+/// there in a browser: Chromium hands it to whatever window is on top at the
+/// point. True when a scrollable part under the point moved.
+fn scroll_behind(h: HWND, p: POINT, vertical: bool, delta: i16) -> bool {
+    // SAFETY: COM is initialized (MTA) by win::init; pattern calls on live
+    // elements of the target's window, whose owner was checked.
+    let scroll = || unsafe {
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let root = uia.ElementFromHandle(GetAncestor(h, GA_ROOT))?;
+        let can = uia.CreatePropertyCondition(UIA_IsScrollPatternAvailablePropertyId, &VARIANT::from(true))?;
+        let all = root.FindAll(TreeScope_Subtree, &can)?;
+        let mut parts = Vec::new();
+        for i in 0..all.Length()? {
+            let e = all.GetElement(i)?;
+            let r = e.CurrentBoundingRectangle()?;
+            if p.x < r.left || p.y < r.top || p.x >= r.right || p.y >= r.bottom {
+                continue;
+            }
+            parts.push((i64::from(r.right - r.left) * i64::from(r.bottom - r.top), r, e));
+        }
+        parts.sort_by_key(|(area, ..)| *area); // the innermost first, as the wheel does
+        for (_, r, e) in parts {
+            let Ok(s) = e.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) else { continue };
+            let (able, at, view, side) = if vertical {
+                (s.CurrentVerticallyScrollable()?, s.CurrentVerticalScrollPercent()?, s.CurrentVerticalViewSize()?, r.bottom - r.top)
+            } else {
+                (s.CurrentHorizontallyScrollable()?, s.CurrentHorizontalScrollPercent()?, s.CurrentHorizontalViewSize()?, r.right - r.left)
+            };
+            if !able.as_bool() {
+                continue;
+            }
+            let Some(to) = background::scroll_percent(at, view, f64::from(side), vertical, delta) else { continue };
+            let still = UIA_ScrollPatternNoScroll;
+            if vertical { s.SetScrollPercent(still, to)? } else { s.SetScrollPercent(to, still)? }
+            return Ok(true);
+        }
+        windows::core::Result::Ok(false)
+    };
+    scroll().unwrap_or(false)
+}
+
 fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     // SAFETY: PostMessageW copies the values; the window was checked to be the target's.
     unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(|e| {
@@ -124,10 +171,31 @@ fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     })
 }
 
+/// Wait until the target took what was posted to it. A sent message runs the
+/// next time its thread looks for messages, before the next posted one: as
+/// many of them as were posted (and the key's own handling) end after all of
+/// it. A fixed wait is not enough for an app just opened or a busy computer.
+fn taken(h: HWND, posted: usize) {
+    let since = Instant::now();
+    for _ in 0..posted + 3 {
+        if since.elapsed() > TAKEN_WITHIN {
+            return;
+        }
+        // SAFETY: WM_NULL carries nothing and does nothing; bounded wait.
+        let answered = unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 2000, None) };
+        if answered.0 == 0 {
+            return;
+        }
+    }
+}
+const TAKEN_WITHIN: Duration = Duration::from_secs(5);
+
 /// Time for the target to take a posted key before the text behind it.
 const AFTER_KEY: Duration = Duration::from_millis(100);
 thread_local! {
     static LAST_KEY: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Messages posted since the target was last seen to take them all.
+    static POSTED: Cell<usize> = const { Cell::new(0) };
 }
 
 fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
@@ -142,6 +210,15 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
             // key or click may be the line before this one.
             std::thread::sleep(AFTER_KEY.saturating_sub(at.elapsed()));
             LAST_KEY.set(None);
+            let h = match focus {
+                Some(h) => h,
+                None => *focus.insert(focus_window(target)?),
+            };
+            taken(h, POSTED.take());
+            focus = None; // the key or click may have moved it (Tab in a dialog)
+        }
+        if !matches!(m, Msg::Sleep { .. }) {
+            POSTED.set(POSTED.get() + 1);
         }
         if matches!(m, Msg::Key { .. } | Msg::Mouse { .. }) {
             LAST_KEY.set(Some(Instant::now()));
@@ -166,6 +243,11 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     y: y.floor() as i32,
                 };
                 let h = target_at(screen, target).ok_or("off_target_window")?;
+                // SAFETY: plain query; the result is only compared.
+                let seen = unsafe { WindowFromPoint(screen) };
+                if !owned_by(seen, target) && scroll_behind(h, screen, msg == background::WM_MOUSEWHEEL, delta) {
+                    continue;
+                }
                 post(
                     h,
                     msg,

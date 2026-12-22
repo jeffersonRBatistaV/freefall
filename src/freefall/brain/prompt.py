@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
+from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN, quote
 from ..platforms import PLATFORM_NAMES, local_platform, resolve_platform
 from ..types import Frame
 
@@ -339,7 +339,7 @@ FILES_PROMPT = """
 Files (available in this session):
 file "index.html" "what it must hold, in full detail"   (writes the WHOLE file for you, any length, from your description and the screenshot, and saves it in Freefall's folder)
 - For a web page, code, a long text or a table of data, always use file. Never type long content or code into an editor. If the user wants it in an app, make it with file first and then open it there.
-- Have the original on the screen when you ask for a copy of it. Describe what is outside the screenshot too. End the turn after file. Then open "index.html" shows it.
+- To copy an app or a page: visit every screen of it first and write a note on each (what it shows, its fields, rules, messages and what each control does); file gets the pictures of the screens you noted. Try its controls once to learn the rules. End the turn after file. Then open "index.html" shows it.
 - To change it, write file with the same name and what to change. Look at the result on the screen before done.
 """
 KEPT_NOTES = 15
@@ -373,6 +373,7 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    apps: tuple[str, list[str]] | None = None,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -393,6 +394,13 @@ def build_context(
                 "and sends, deletes, payments and credentials still need the user's confirmation):"
             )
             lines.extend(f"- {line}" for line in app_lines)
+    if apps:
+        here, others = apps
+        lines.append(
+            f"You are in {here} and see only its windows. This task may also use: {', '.join(others)}. To move there "
+            f"write open {quote(others[0])} (these exact names) and end the turn; notes go with you, the clipboard "
+            "may not. No other app can be used."
+        )
     screen = f"Screenshot: {frame.width}x{frame.height} px"
     if d is not None:
         unit = "px" if local_platform() == "windows" else "pt"  # the brain's own capture on Windows

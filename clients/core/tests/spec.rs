@@ -88,6 +88,7 @@ fn client_payloads_fit_the_spec() {
         &s,
         "SessionCreate",
         &SessionCreate {
+            apps: vec!["notepad".into(), "EXCEL".into()],
             client: "freefall-windows/0.1".into(),
             displays: vec![display],
             modes: vec![Mode::DryRun, Mode::Background],

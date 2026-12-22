@@ -453,3 +453,11 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+def test_a_line_refused_before_anything_was_posted_does_not_end_a_background_task():
+    # Live: "Elige…" plus the option's name was reported as typed into a list.
+    for mode in ("background", "drive"):
+        assert "to choose from" in recoverable("bad_command: the list did not take that text", mode)
+        assert "Click its position" in recoverable("bad_command: element has no press action", mode)
+    assert recoverable("bad_command: something new", "background") is None  # fail closed

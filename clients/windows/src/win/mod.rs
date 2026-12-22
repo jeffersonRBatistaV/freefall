@@ -73,9 +73,10 @@ pub fn visible_apps() -> Vec<(String, String)> {
             continue;
         }
         let Some(path) = probe::image_path(w.pid) else { continue };
-        let Some(stem) = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()) else {
-            continue;
-        };
+        // The name `winlist::exe_matches` finds again: only .exe is dropped
+        // (LibreOffice runs as soffice.bin).
+        let file = path.rsplit(['\\', '/']).next().unwrap_or(&path);
+        let stem = file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE")).unwrap_or(file).to_string();
         if ["WindowsTerminal", "ApplicationFrameHost", "explorer", "TextInputHost", "freefall-app"]
             .iter()
             .any(|n| n.eq_ignore_ascii_case(&stem))

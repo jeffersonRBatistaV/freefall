@@ -47,6 +47,9 @@ pub struct ClientConfig {
     pub front_elements: bool,
     /// The app shows drawings on an overlay (capability `draw`).
     pub draw: bool,
+    /// Private scope: the apps the user chose, by executable name, that
+    /// `open "Name"` may move the session to. Empty: it stays in its app.
+    pub apps: Vec<String>,
 }
 
 impl ClientConfig {
@@ -62,6 +65,7 @@ impl ClientConfig {
             confirmations: true,
             front_elements: false,
             draw: false,
+            apps: Vec::new(),
         }
     }
 }
@@ -323,6 +327,7 @@ impl<T: Transport> Client<T> {
             } else {
                 self.b.input.name().into()
             },
+            apps: if target_app.is_some() { self.cfg.apps.clone() } else { Vec::new() },
             target_app,
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
@@ -856,7 +861,8 @@ impl<T: Transport> Client<T> {
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
         {
-            return Err("off_target_app".into());
+            let chosen = self.cfg.apps.iter().find(|a| app(a) == app(name)).cloned();
+            return self.switch_app(&chosen.ok_or("off_target_app")?);
         }
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
@@ -871,6 +877,53 @@ impl<T: Transport> Client<T> {
             observed["opened_app"] = json!(app);
         }
         Ok(observed)
+    }
+
+    /// Move a Private session to another app the user chose. From here on only
+    /// its windows are captured, read and acted on, as with the first one.
+    fn switch_app(&mut self, name: &str) -> Result<Value, String> {
+        if self.cfg.mode == Mode::DryRun {
+            return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+        }
+        let forward = self.cfg.mode == Mode::Drive;
+        let Some(launcher) = self.b.launcher.as_mut() else {
+            return Err("off_target_app".into());
+        };
+        let mut found = launcher.find(name).ok();
+        let shown = |b: &Backends, t: TargetBinding| privacy::private_display(t, &b.capture.displays(), &b.capture.windows());
+        let mut display = found.and_then(|t| shown(&self.b, t));
+        if display.is_none() || forward {
+            // Not running, minimized, or to be brought to the front.
+            let app = name.trim().trim_end_matches(".exe").trim_end_matches(".EXE");
+            let opened = self.b.launcher.as_mut().ok_or("off_target_app")?.open(app, forward);
+            if display.is_none() {
+                opened?;
+            }
+            for _ in 0..40 {
+                if display.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+                found = self.b.launcher.as_mut().and_then(|l| l.find(name).ok());
+                self.b.capture.refresh();
+                display = found.and_then(|t| shown(&self.b, t));
+            }
+        }
+        let (Some(binding), Some(display)) = (found, display) else {
+            return Err("open_not_found".into());
+        };
+        self.release_input();
+        self.cfg.scope = CaptureScope::Private { display, binding, name: name.to_string() };
+        self.b.capture.bind(binding);
+        self.guard = FrameGuard::new(&self.cfg.scope);
+        // Nothing seen in the other app is a place to act in this one.
+        self.frames.clear();
+        self.tables.clear();
+        self.last_table = None;
+        self.field = None;
+        self.selected = false;
+        self.secure.clear();
+        Ok(json!({ "via": "launch", "open": "app", "opened_app": name, "target_app": name }))
     }
 
     /// Background's select all. None: the line runs as usual.

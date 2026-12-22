@@ -474,3 +474,8 @@ details summary { cursor: pointer; color: var(--ink-2); font-size: 13px; margin-
 .hands[aria-pressed="true"] { color: var(--ink); font-weight: 600; }
 .hands[aria-pressed="true"] i { background: var(--cutaway); border-color: var(--cutaway); box-shadow: 0 0 0 3px color-mix(in srgb, var(--cutaway) 30%, transparent); }
 .hands:disabled { opacity: .4; }
+
+.more-apps { margin: 0 18px 10px; font-size: 13px; }
+.more-apps summary { cursor: pointer; }
+.more-apps p { margin: 6px 0; color: var(--ink-2); }
+#more-apps-list { max-height: 150px; overflow: auto; }

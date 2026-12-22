@@ -175,6 +175,8 @@ pub struct SessionSpec {
     pub mode: Mode,
     /// Private mode: the executable name of the one app shared and acted on.
     pub private: Option<String>,
+    /// Private mode: more apps the user lets the task move to.
+    pub more_apps: Vec<String>,
     /// The user allowed Drive in the window (its own confirmation).
     pub drive_allowed: bool,
     /// Share the screen between tasks, for tools over MCP (agent::Setup).
@@ -232,6 +234,9 @@ fn session_thread(spec: SessionSpec, rx: mpsc::Receiver<AgentCommand>, mut emit:
                 binding,
                 name: name.clone(),
             };
+            if !spec.more_apps.is_empty() {
+                cfg.apps = std::iter::once(name).chain(&spec.more_apps).cloned().collect();
+            }
         }
         cfg.confirmations = spec.confirmations;
         // Full screen: the frontmost app's elements go with each frame.

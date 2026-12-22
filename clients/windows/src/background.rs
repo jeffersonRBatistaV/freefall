@@ -64,6 +64,20 @@ const MODIFIER_NAMES: [&str; 12] = [
     "fn",
 ];
 
+/// Where a wheel of `delta` takes a scroll bar: its position now and the part
+/// in view, in percent, with the view's size in pixels (a notch is 120 of
+/// them). None when it is at that end already.
+pub fn scroll_percent(at: f64, view: f64, side: f64, vertical: bool, delta: i16) -> Option<f64> {
+    if !(view > 0.0 && view < 100.0 && side > 0.0) {
+        return None;
+    }
+    let hidden = side * 100.0 / view - side;
+    // Up is positive on the vertical wheel, right on the horizontal one.
+    let px = if vertical { -f64::from(delta) } else { f64::from(delta) };
+    let to = (at + px / hidden * 100.0).clamp(0.0, 100.0);
+    ((to - at).abs() > 0.01).then_some(to)
+}
+
 /// The messages for planned events. Mouse events need a point first (every
 /// planned click starts with a move); modifier keys are refused.
 pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
@@ -228,6 +242,17 @@ mod tests {
             PlannedEvent::KeyDown { key: "s".into() },
         ];
         assert!(messages(&ev).unwrap_err().contains("drive mode"));
+    }
+
+    #[test]
+    fn a_wheel_over_a_covered_window_moves_its_scroll_bar() {
+        // 500 px in view of 1000: 500 hidden, so one notch is 24 %.
+        assert_eq!(scroll_percent(0.0, 50.0, 500.0, true, -120), Some(24.0));
+        assert_eq!(scroll_percent(24.0, 50.0, 500.0, true, 120), Some(0.0));
+        assert_eq!(scroll_percent(90.0, 50.0, 500.0, true, -1200), Some(100.0));
+        assert_eq!(scroll_percent(0.0, 50.0, 500.0, false, 120), Some(24.0));
+        assert_eq!(scroll_percent(100.0, 50.0, 500.0, true, -120), None, "already there");
+        assert_eq!(scroll_percent(0.0, 100.0, 500.0, true, -120), None, "nothing hidden");
     }
 
     #[test]

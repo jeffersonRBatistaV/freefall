@@ -39,6 +39,7 @@ class ExecResult:
     injected: bool = False
     error: str | None = None
     opened_app: str | None = None
+    switched_app: str | None = None  # a session of chosen apps moved to this one
     # What an `open` opened, as the client reports it: app | folder | url | draft.
     opened_kind: str | None = None
 

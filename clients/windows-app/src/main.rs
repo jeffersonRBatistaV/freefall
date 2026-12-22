@@ -207,6 +207,7 @@ fn open_session(app: &AppHandle) {
         brain_url: url,
         owner_token: Some(token),
         mode,
+        more_apps: s.more_apps.iter().filter(|a| !a.eq_ignore_ascii_case(&s.private_app)).take(7).cloned().collect(),
         private: private.clone(),
         drive_allowed: s.drive_allowed,
         share_for_tools: s.share_for_tools,
@@ -509,7 +510,14 @@ fn list_apps() -> Vec<AppInfo> {
 /// Switch mode (and app): a new session, as the brain is told the mode
 /// when the session starts.
 #[tauri::command]
-fn set_mode(app: AppHandle, state: State, mode: String, private_app: String, private_only: bool) -> Result<(), String> {
+fn set_mode(
+    app: AppHandle,
+    state: State,
+    mode: String,
+    private_app: String,
+    private_only: bool,
+    more_apps: Option<Vec<String>>,
+) -> Result<(), String> {
     let m = Mode::parse(&mode).ok_or("unknown mode")?;
     if m == Mode::Background && private_app.is_empty() {
         return Err("Background acts inside one app: pick it first".into());
@@ -522,6 +530,9 @@ fn set_mode(app: AppHandle, state: State, mode: String, private_app: String, pri
         s.mode = mode;
         s.private_app = private_app;
         s.private_only = private_only;
+        if let Some(more) = more_apps {
+            s.more_apps = more;
+        }
         settings::save(&s)?;
     }
     let a = app.clone();

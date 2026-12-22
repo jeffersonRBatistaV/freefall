@@ -114,6 +114,10 @@ fn switch_to(name: &str) -> bool {
 }
 
 impl Launcher for WinLauncher {
+    fn find(&mut self, name: &str) -> Result<freefall_client_core::privacy::TargetBinding, String> {
+        super::find_target(name)
+    }
+
     fn open(&mut self, name: &str, forward: bool) -> Result<Opened, String> {
         if let Some(kind) = launch_names::link(name)? {
             shell_open(name.trim(), forward)?;

@@ -193,6 +193,10 @@ pub struct SessionCreate {
     pub input_backend: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_app: Option<String>,
+    /// Every app the user lets a Private or Background session move between
+    /// with `open "Name"`, `target_app` included. Empty: only that one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
     pub capabilities: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,

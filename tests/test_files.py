@@ -59,12 +59,12 @@ class Writer:
 
 def test_a_file_cut_at_the_token_limit_goes_on_and_the_old_one_is_kept(tmp_path):
     maker = files.FileMaker(Writer("```html\nab", "cd\n```"), tmp_path)
-    path, _ = asyncio.run(maker.make("a.html", "x", "task", [], None))
+    path, _ = asyncio.run(maker.make("a.html", "x", "task", [], []))
     assert path.read_text("utf-8") == "abcd\n"
     with pytest.raises(files.FileError, match="already made"):
-        asyncio.run(maker.make("a.html", "x", "task", [], None))
+        asyncio.run(maker.make("a.html", "x", "task", [], []))
     maker.provider = Writer("new")
-    asyncio.run(maker.make("a.html", "make it blue", "task", [], None))
+    asyncio.run(maker.make("a.html", "make it blue", "task", [], []))
     assert "abcd" in maker.provider.asked[0][1].content, "the model changes what is there"
     assert path.read_text("utf-8") == "new\n"
     assert [p.read_text("utf-8") for p in (tmp_path / files.VERSIONS).iterdir()] == ["abcd\n"]
@@ -73,7 +73,7 @@ def test_a_file_cut_at_the_token_limit_goes_on_and_the_old_one_is_kept(tmp_path)
 
 def test_scripts_are_made_but_never_opened(tmp_path):
     maker = files.FileMaker(Writer("print(1)"), tmp_path)
-    asyncio.run(maker.make("a.py", "x", "task", [], None))
+    asyncio.run(maker.make("a.py", "x", "task", [], []))
     assert maker.made("a.py") is None
 
 
@@ -144,3 +144,8 @@ def test_the_same_list_page_for_each_row_is_not_going_in_circles():
         Brain._note_screen_change(b, source)
         Brain._note_screen_change(b, other)
     assert b._circling, "the same two screens with nothing new still stop"
+
+
+def test_a_report_keeps_the_users_real_values():
+    # The rule for copies of a page ("made-up samples") once covered reports too.
+    assert "has the real values" in files.SYSTEM and "made-up" in files.SYSTEM

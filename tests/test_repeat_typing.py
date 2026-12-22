@@ -12,7 +12,8 @@ def brain(changes):
         _turn_actions=[], _prev_actions=[], _repeat_streak=0, _refused_streak=0,
         _refused_turn=False, _repeat_blocked=[], feedback=[], cfg=SimpleNamespace(guide=False, dry_run=False),
         _effective=[], _double_holds=0, _double_blocked=[], _double_held=[], _fields_typed=lambda: [], _field_went_wrong=lambda: False, _turn_cmds=[], _acted_last=False, _circling=False, _typed_ever=set(), _screens={}, _typed_turns={},
-        ring=SimpleNamespace(changes=changes),
+        _turn_typed=False, _turn_submits=False, _retyped=False, _prev_done=False, _done_summary=None,
+        ring=SimpleNamespace(changes=changes), _moves_onward=lambda: False, _repeats_typing=lambda: False,
     )
 
 
@@ -47,7 +48,7 @@ def test_different_actions_reset():
 def write(b, acts):
     """One turn's action lines through the guard: which ones it holds back."""
     b._turn_actions, b._double_blocked, b._repeat_blocked = [], [], []
-    held = [a for a in acts if Brain._repeats(b, SimpleNamespace(as_written=a))]
+    held = [a for a in acts if Brain._repeats(b, SimpleNamespace(as_written=a, verb=a.split()[0], args={}))]
     return held
 
 

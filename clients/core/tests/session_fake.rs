@@ -52,8 +52,16 @@ impl Brain {
 }
 
 fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandles) {
+    session_of(mode, private, |_, _| {})
+}
+
+fn session_of(
+    mode: Mode,
+    private: bool,
+    change: impl FnOnce(&mut ClientConfig, &mut freefall_client_core::backend::Backends),
+) -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
-    let (backends, handles) = fakes::backends(private.then_some(APP));
+    let (mut backends, handles) = fakes::backends(private.then_some(APP));
     let mut cfg = ClientConfig::new("freefall-test/0.1");
     cfg.mode = mode;
     if private {
@@ -63,6 +71,7 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
             name: "FixtureApp".into(),
         };
     }
+    change(&mut cfg, &mut backends);
     let mut brain = Brain(brain_end);
     brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
@@ -1208,4 +1217,43 @@ fn push_to_talk_sends_audio_frames_then_the_end_with_the_pointer() {
     while !brain.idle() {}
     c.send_audio(&[1u8, 0]).unwrap();
     assert!(brain.idle(), "a stopped session sends no audio");
+}
+
+/// Finds one more app, the way the Windows launcher does.
+struct FindsOther;
+const OTHER_APP: TargetBinding = TargetBinding { pid: 77, start_time: 3 };
+impl freefall_client_core::backend::Launcher for FindsOther {
+    fn open(&mut self, _: &str, _: bool) -> Result<freefall_client_core::backend::Opened, String> {
+        Err("open_not_found".into())
+    }
+    fn find(&mut self, _: &str) -> Result<TargetBinding, String> {
+        Ok(OTHER_APP)
+    }
+}
+
+#[test]
+fn a_task_moves_only_between_the_apps_the_user_ticked() {
+    let open = |id: &str, name: &str| json!([{"cmd_id": id, "line": format!("open \"{name}\""), "frame_seq": 1, "mode": "background"}]);
+    let (mut c, mut brain, h) = session_of(Mode::Background, true, |cfg, b| {
+        cfg.apps = vec!["FixtureApp".into(), "Sheets".into()];
+        b.launcher = Some(Box::new(FindsOther));
+        let mut capture = freefall_client_core::fakes::FakeCapture::new();
+        for owner in [APP, OTHER_APP] {
+            capture.windows.push(freefall_client_core::privacy::WindowInfo { owner, rect: [100.0, 100.0, 800.0, 500.0], on_screen: true });
+        }
+        capture.owner = Some(OTHER_APP);
+        b.capture = Box::new(capture);
+    });
+    h.alive.borrow_mut().insert(OTHER_APP.pid, OTHER_APP.start_time);
+    let r = command(&mut brain, &mut c, open("c1", "Banking"));
+    assert_eq!(r[0]["error"], json!("off_target_app"), "not ticked");
+    let r = command(&mut brain, &mut c, open("c2", "sheets.exe"));
+    assert_eq!(r[0]["observed"]["target_app"], json!("Sheets"));
+    assert!(c.capture_once().unwrap());
+    assert_eq!(h.ax_reads.borrow().last(), Some(&OTHER_APP), "reads the new app, not the old one");
+    while !brain.idle() {}
+    // A place in the app it left is no place here.
+    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c3", "line": "click 10 10", "frame_seq": 0, "mode": "background"}]));
+    assert_eq!(r[0]["error"], json!("no_frame_mapping"));
+    assert!(h.posted.borrow().is_empty());
 }
