@@ -10,7 +10,8 @@ from freefall.brain.loop import Brain
 def brain(changes):
     return SimpleNamespace(
         _turn_actions=[], _prev_actions=[], _repeat_streak=0, _refused_streak=0,
-        _refused_turn=False, _repeat_blocked=[], feedback=[], cfg=SimpleNamespace(guide=False),
+        _refused_turn=False, _repeat_blocked=[], feedback=[], cfg=SimpleNamespace(guide=False, dry_run=False),
+        _effective=[], _double_holds=0, _double_blocked=[],
         ring=SimpleNamespace(changes=changes),
     )
 
@@ -41,3 +42,38 @@ def test_different_actions_reset():
     turn(b, ['type "a"'])
     turn(b, ['type "b"'])
     assert b._repeat_streak == 0
+
+
+def write(b, acts):
+    """One turn's action lines through the guard: which ones it holds back."""
+    b._turn_actions, b._double_blocked, b._repeat_blocked = [], [], []
+    held = [a for a in acts if Brain._repeats(b, SimpleNamespace(as_written=a))]
+    return held
+
+
+def after(b, moved):
+    b.ring.changes += 1 if moved else 0
+    return Brain._after_repeat(b, b.ring.changes - (1 if moved else 0), SimpleNamespace(status="", error=""))
+
+
+def test_a_batch_that_took_effect_is_not_run_twice():
+    # Live: ÷ 4 = turned 1000 into 250, then deepseek-flash wrote ÷ 4 = again.
+    b = brain(0)
+    batch = ["press #14", "press #19", "press #30"]
+    assert write(b, batch) == [] and not after(b, moved=True)
+    assert write(b, batch) == batch, "the second copy is held back"
+    result = SimpleNamespace(status="", error="")
+    b.ring.changes += 0
+    assert not Brain._after_repeat(b, b.ring.changes, result) and result.status == ""
+    assert "not run a second time" in b.feedback[-1]
+    # The model insists: still held, and the task stops instead of looping.
+    assert write(b, batch) == batch
+    result = SimpleNamespace(status="", error="")
+    assert Brain._after_repeat(b, b.ring.changes, result) and result.status == "stuck"
+
+
+def test_one_action_that_keeps_changing_the_screen_is_not_held():
+    b = brain(0)
+    for _ in range(3):
+        assert write(b, ["scroll down 5"]) == []
+        after(b, moved=True)

@@ -524,6 +524,13 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+        # Doubled-step guard: the last turn's actions when there were two or
+        # more and they took effect (the screen changed). The next turn
+        # writing the same batch again is held back once: live, deepseek-flash
+        # saw "Display is 250" after ÷ 4 = and pressed ÷ 4 = twice more.
+        self._effective: list[str] = []
+        self._double_holds = 0  # turns in a row that only tried that batch again
+        self._double_blocked: list[str] = []
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -1344,8 +1351,11 @@ class Brain:
             timing.dispatched_t = self.clock.now()
             timing.extra["verdict"] = "deny"
             timing.extra["repeat_skipped"] = True
-            self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
-            self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
+            if self._double_blocked and self._double_blocked[-1] == cmd.as_written:
+                self.confirmed.append(f"{cmd.as_written} (not run: it already ran last turn and took effect)")
+            else:
+                self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
+                self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
             self.print(f"  SKIPPED {cmd.raw}: repeated")
             self._log("repeat_skipped", line=cmd.raw)
             self._finish_timing(timing)
@@ -2018,6 +2028,13 @@ class Brain:
         turns ran these same actions and this turn is starting a third copy."""
         i = len(self._turn_actions)
         self._turn_actions.append(cmd.as_written)
+        if (
+            self._effective
+            and not self.cfg.dry_run
+            and self._turn_actions == self._effective[: i + 1]
+        ):
+            self._double_blocked.append(cmd.as_written)
+            return True
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
@@ -2048,6 +2065,26 @@ class Brain:
         # every time (live: "125*8" plus Return sent to a chat eight times).
         if moved and any(a.startswith("type ") for a in acts):
             moved = False
+        if self._double_blocked:
+            # Never run twice in a row; a planner that keeps writing it stops.
+            self._repeat_streak = 0
+            self._double_holds += 1
+            if self._double_holds >= 2 and len(self._double_blocked) == len(acts):
+                result.status = "stuck"
+                result.error = (
+                    "did not repeat actions that already ran: " + "; ".join(self._double_blocked)
+                )[:300]
+                return True
+            self.feedback.append(
+                "You wrote again the same actions that already ran last turn: " + "; ".join(self._double_blocked)
+                + ". They were not run a second time and will not be. Read the screen now: if it shows the task "
+                "is done, write done; otherwise do the next, different step."
+            )
+            return False
+        self._double_holds = 0
+        # Not tied to `moved`: the frame that shows the effect can arrive
+        # after the turn ends (live: Background on Calculator).
+        self._effective = list(acts) if len(acts) >= 2 else []
         if acts == self._prev_actions and not moved:
             self._repeat_streak += 1
         else:
@@ -2414,7 +2451,7 @@ class Brain:
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
-            self._turn_actions, self._repeat_blocked = [], []
+            self._turn_actions, self._repeat_blocked, self._double_blocked = [], [], []
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0
