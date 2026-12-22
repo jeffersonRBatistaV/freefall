@@ -221,6 +221,7 @@ mod tests {
     #[test]
     fn outcome_names_the_error_unless_done() {
         let c = Current {
+            running: false,
             request: "abre notepad".into(),
             said: "Listo".into(),
             error: "interrupted".into(),

@@ -747,7 +747,6 @@ fn push_to_talk(app: &AppHandle, down: bool) -> Result<(), String> {
 #[cfg(windows)]
 #[tauri::command]
 fn hands_free(app: AppHandle, on: bool) -> Result<(), String> {
-    use freefall_windows::hands_free::{Heard, Listener};
     use freefall_windows::win::mic::Mic;
     let shared = app.state::<Shared>();
     let old = shared.hands.lock().unwrap().take();
@@ -765,10 +764,16 @@ fn hands_free(app: AppHandle, on: bool) -> Result<(), String> {
     }))?;
     *shared.hands.lock().unwrap() = Some(mic);
     let _ = app.emit_to("main", "talk", "ready");
-    let handle = app.clone();
+    listen_for_speech(app.clone(), rx);
+    Ok(())
+}
+
+/// Send what is said in these 100 ms blocks, each utterance when it ends.
+#[cfg(windows)]
+fn listen_for_speech(app: AppHandle, rx: std::sync::mpsc::Receiver<Vec<u8>>) {
+    use freefall_windows::hands_free::{Heard, Listener};
     // Its own thread: opening a session must not hold up the recording.
     std::thread::spawn(move || {
-        let app = handle;
         let shared = app.state::<Shared>();
         let mut ear = Listener::default();
         let mut speaking = false;
@@ -814,7 +819,6 @@ fn hands_free(app: AppHandle, on: bool) -> Result<(), String> {
             end(&shared);
         }
     });
-    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -992,7 +996,19 @@ fn main() {
                     let Ok(text) = std::fs::read_to_string(&inbox) else { continue };
                     let _ = std::fs::remove_file(&inbox);
                     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                        if let Some(rest) = line.strip_prefix("/clone ") {
+                        if let Some(path) = line.strip_prefix("/hear ") {
+                            // A 24 kHz mono PCM16 recording, at its own pace, as if hands-free.
+                            if let Ok(wav) = std::fs::read(path) {
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                listen_for_speech(h.clone(), rx);
+                                std::thread::spawn(move || {
+                                    for b in wav.get(44..).unwrap_or_default().chunks(4800) {
+                                        let _ = tx.send(b.to_vec());
+                                        std::thread::sleep(std::time::Duration::from_millis(100));
+                                    }
+                                });
+                            }
+                        } else if let Some(rest) = line.strip_prefix("/clone ") {
                             // `/clone APP | what matters`: a look at the app, then the build.
                             let (name, ask) = rest.split_once('|').unwrap_or((rest, ""));
                             let (name, ask) = (name.trim().to_string(), ask.to_string());

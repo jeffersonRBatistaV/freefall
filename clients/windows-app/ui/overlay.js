@@ -20,7 +20,7 @@ window.__TAURI__.event.listen("companion", (ev) => {
 // {shape, points: [[x, y], ...] in CSS pixels, text, n, id, color, width, keep, straight}
 const ink = document.getElementById("ink");
 const NAMES = { red: "#e0202f", orange: "#ff7a59", yellow: "#ffc857", green: "#1f9d6a", mint: "#5ad6a0", teal: "#1aa3a3", cyan: "#26b8e0", blue: "#2f6bff", indigo: "#4b46d6", purple: "#6b55d9", pink: "#e8509a", brown: "#8a5a3a", gray: "#7b7590", white: "#ffffff", black: "#14101f" };
-const FADE_MS = 6000, MAX_SHOWN = 24;
+const FADE_MS = 6000, READ_MS = 12000, MAX_SHOWN = 24;
 let shown = []; // {id, keep, nodes, box, timer}
 
 function drop(d) {
@@ -74,8 +74,14 @@ function tag(text, x, y, cls, color) {
   if (["#ffffff", "#ffc857", "#5ad6a0"].includes(color)) n.style.color = "#14101f";
   document.body.append(n);
   // Inside the screen, whatever the point.
-  n.style.left = `${Math.max(4, Math.min(x, innerWidth - n.offsetWidth - 4))}px`;
-  n.style.top = `${Math.max(4, Math.min(y, innerHeight - n.offsetHeight - 4))}px`;
+  const left = Math.max(4, Math.min(x, innerWidth - n.offsetWidth - 4));
+  let top = Math.max(4, Math.min(y, innerHeight - n.offsetHeight - 4));
+  // Never over another label: move down past it.
+  for (const o of [...document.querySelectorAll(".tag:not(.off)")].sort((p, q) => p.offsetTop - q.offsetTop)) {
+    if (o !== n && left < o.offsetLeft + o.offsetWidth && left + n.offsetWidth > o.offsetLeft && top < o.offsetTop + o.offsetHeight && top + n.offsetHeight > o.offsetTop) top = o.offsetTop + o.offsetHeight + 3;
+  }
+  n.style.left = `${left}px`;
+  n.style.top = `${Math.min(top, innerHeight - n.offsetHeight - 4)}px`;
   return n;
 }
 function paint(d) {
@@ -105,18 +111,19 @@ function paint(d) {
     nodes.push(g);
     if (d.text) {
       const r = d.shape === "circle" ? box[2] - box[0] : 0;
-      const at = d.shape === "arrow" ? [d.points[0][0] + 6, d.points[0][1] - 12] : [d.points[0][0] - r, box[1] - r - 32];
+      const at = d.shape === "arrow" ? [d.points[0][0] + (d.points[1][0] > d.points[0][0] ? -14 : 14), d.points[0][1] + (d.points[1][1] > d.points[0][1] ? -34 : 8)] : [d.points[0][0] - r, box[1] - r - 32];
       nodes.push(tag(d.text, at[0], at[1] < 4 ? box[3] + r + 6 : at[1], "", color));
     }
   } else if (d.shape === "step") {
-    const badge = tag(String(d.n), box[0] - 13, box[1] - 13, "badge", color);
+    // Left of the corner, so what it points at stays readable.
+    const badge = tag(`${d.n}${d.text ? `  ${d.text}` : ""}`, box[0], box[1] - 13, "badge", color);
+    badge.style.left = `${Math.max(4, box[0] - badge.offsetWidth - 4)}px`;
     nodes.push(badge);
-    if (d.text) nodes.push(tag(d.text, badge.offsetLeft + badge.offsetWidth + 5, box[1] - 13, "", color));
   } else {
     nodes.push(tag(d.text, box[0], box[1], { card: "card", text: "plain" }[d.shape] || "", color));
   }
   const o = { id: d.id, keep: d.keep, nodes, box };
-  if (!d.keep) o.timer = setTimeout(() => drop(o), FADE_MS);
+  if (!d.keep) o.timer = setTimeout(() => drop(o), d.text ? READ_MS : FADE_MS);
   shown.push(o);
 }
 window.__TAURI__.event.listen("draw", (ev) => paint(ev.payload));
