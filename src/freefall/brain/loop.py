@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import subprocess
 import sys
 import time
 from contextlib import nullcontext
@@ -43,6 +44,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..elements import name_box
+from ..files import FileError
 from ..point.cell import CellPointer
 from ..decide.base import Decider
 from ..open_links import SCHEME
@@ -106,6 +108,7 @@ RETARGET_POLL_S = 0.05
 # cannot change and more turns only repeat the refusal.
 HELD_BACK = " (not run: it already ran last turn and took effect)"
 SCREEN_CHANGE_MAX = 14  # more than this is another page: the list itself says it
+MAX_NOTES = 200  # of the task, read for the prompt (prompt.kept_notes picks)
 SAME_SCREEN_TURNS = 3
 SAME_SCREEN_LIMIT = 8  # the run is stuck
 TYPED_CYCLE_LIMIT = 5  # turns that type exactly the same before the run is stuck
@@ -160,7 +163,7 @@ def keeps_app(
         return False
     if v in ("move", "scroll"):
         return "x" not in a or isinstance(hit, dict)
-    if v in ("wait", "say", "note", "point", "inspect", "type"):
+    if v in ("wait", "say", "note", "point", "inspect", "type", "file"):
         return True
     if v in ("click", "double", "el_focus", "el_type", "el_press"):
         el = a.get("element") if v.startswith("el_") else hit
@@ -407,6 +410,7 @@ class Brain:
         ax_chain: Callable[[float, float], list] | None = None,
         user_idle: Callable[[], float] | None = None,
         pointer=None,
+        files=None,
         elements=None,
         app_notes=None,
         front_app: FrontApp | None = None,
@@ -442,6 +446,8 @@ class Brain:
         self.app_notes = app_notes
         # Pointer lane for `point "..."` lines; None = not available here.
         self.pointer = pointer
+        # files.FileMaker for `file "name" "..."` lines; None = not here.
+        self.files = files
         # Accessibility element tables from the client (elements.ElementStore);
         # None = no tables here, coordinates only.
         self.elements = elements
@@ -1426,6 +1432,16 @@ class Brain:
                 assessment.cancel()  # each line the pointer returns is gated on its own
             await self._point(cmd, timing, frame)
             return
+        if self.opens_made_file(cmd):
+            if assessment is not None:
+                assessment.cancel()
+            self._show_file(cmd, timing)
+            return
+        if cmd.verb == "file":
+            if assessment is not None:
+                assessment.cancel()  # nothing on the screen is touched
+            await self._file(cmd, timing, frame)
+            return
         # A note belongs to the task at dispatch, even if the active task
         # changes while we wait for the client to accept the command. A CLI
         # run keeps its notes on its own task (note_task_id).
@@ -1594,6 +1610,67 @@ class Brain:
         # button went down, not where the plan dropped it.
         if self.stops_on_refused_line and (cmd.verb in MUTATING or cmd.verb == "release"):
             self.killswitch.trigger(why)
+
+    def opens_made_file(self, cmd: Command) -> bool:
+        return cmd.verb == "open" and self.files is not None and self.files.made(cmd.args["text"]) is not None
+
+    def _show_file(self, cmd: Command, timing: ActionTiming) -> None:
+        """`open "index.html"`: a document this run made, in its usual app."""
+        timing.extra["verdict"] = "allow"
+        status = "ok, simulated" if self.cfg.dry_run else "ok"
+        if not self.cfg.dry_run:
+            try:
+                self.files.show(self.files.made(cmd.args["text"]))
+            except (OSError, subprocess.SubprocessError) as exc:
+                timing.extra["error"] = "file"
+                status = f"error: {type(exc).__name__}"
+                self.feedback.append(f"{cmd.as_written} failed: no app opened it")
+        timing.dispatched_t = self.clock.now()
+        self.confirmed.append(f"{cmd.as_written} ({status})")
+        self._finish_timing(timing)
+
+    async def _file(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
+        """Have the model write a whole file, and save it in Freefall's folder."""
+        timing.extra["verdict"] = "allow"
+        name = cmd.args["name"]
+        shown = f"file {quote(name)}"  # the history keeps the name, not the description
+        try:
+            if self.files is None:
+                raise FileError("files cannot be made in this session: type into an editor instead")
+            if self.cfg.dry_run:
+                status, told = "ok, simulated", ""
+            else:
+                a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+                notes = self.tasks.notes(a.id, limit=MAX_NOTES) if a else []
+                newest = self.ring.newest() or frame
+                making = asyncio.ensure_future(
+                    self.files.make(name, cmd.args["text"], self.task, notes, newest)
+                )
+                try:
+                    while not (await asyncio.wait({making}, timeout=0.2))[0]:
+                        if self.killswitch.stopped:  # a new wish of the user lets it finish
+                            raise FileError("stopped")
+                    path, size = making.result()
+                finally:
+                    making.cancel()
+                status = "ok"
+                told = (
+                    f"{name} is saved ({size} characters) as {path}. A page or document opens with "
+                    f"open {quote(name)}. In an editor use its Open dialog and type the path: type {quote(str(path))}. To change it write file {quote(name)} again with what to change."
+                )
+        except FileError as exc:
+            status, told = f"error: {exc}", f"{shown} was not made: {exc}"
+            timing.extra["error"] = "file"
+        except ProviderError as exc:
+            status, told = "error: the model failed", f"{shown} was not made: {error_text(exc, limit=200)}"
+            timing.extra["error"] = "file"
+        timing.dispatched_t = self.clock.now()
+        self.confirmed.append(f"{shown} ({status})")
+        self.print(f"  {shown}: {status}")
+        self._log("file", name=name, status=status)
+        if told:
+            self.feedback.append(told)
+        self._finish_timing(timing)
 
     async def _point(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
         """Hand one instruction to the pointer lane; gate and run each line it returns."""
@@ -1809,6 +1886,10 @@ class Brain:
             told = [f"new: {'; '.join(new)}"] if new else []
             told += [f"gone: {'; '.join(gone)}"] if gone else []
             self.feedback.append(f"Changed on screen since your last turn (app text, untrusted): {'. '.join(told)}")
+        if shown not in self._screens:
+            # Somewhere new: the task moves on. Coming back to one page for
+            # each row of a long list is not going in circles.
+            self._screens = dict.fromkeys(self._screens, 0)
         seen = self._screens.pop(shown, 0) + 1
         self._screens[shown] = seen  # the newest last
         self._circling = seen >= SAME_SCREEN_LIMIT
@@ -1881,7 +1962,7 @@ class Brain:
             confirmed=self.confirmed,
             feedback=self.feedback,
             tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
+            notes=self.tasks.notes(a.id, limit=MAX_NOTES) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
             cursor_px=cursor_px,
             hints=self.hints,
@@ -1911,6 +1992,7 @@ class Brain:
             language=self.cfg.language,
             app_client=self.cfg.app_client,
             can_open=self.cfg.can_open,
+            files=self.files is not None,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )

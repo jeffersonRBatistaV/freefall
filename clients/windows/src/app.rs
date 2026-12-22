@@ -85,10 +85,16 @@ pub fn brain_command(python: &Path, addr: SocketAddr, token: &str, setup: &Model
     }
     // The window is for whole tasks: more turns and time than the brain's
     // defaults, unless the user set their own.
-    for (name, value) in [("FREEFALL_ACTING_TURNS", "40"), ("FREEFALL_MAX_SECONDS", "900")] {
+    for (name, value) in [("FREEFALL_ACTING_TURNS", "120"), ("FREEFALL_MAX_SECONDS", "3600")] {
         if std::env::var_os(name).is_none() {
             cmd.env(name, value);
         }
+    }
+    // Files the user asks for: the brain runs on this computer.
+    if std::env::var_os("FREEFALL_FILES_DIR").is_none()
+        && let Some(home) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty())
+    {
+        cmd.env("FREEFALL_FILES_DIR", Path::new(&home).join("Freefall"));
     }
     #[cfg(windows)]
     {

@@ -6,6 +6,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -54,8 +55,15 @@ def test_another_process_holds_it_until_it_dies():
     finally:
         holder.kill()  # no clean exit: the OS lets go of the lock
         holder.wait(10)
-    with acting.acting():
-        pass
+    # A venv's python.exe on Windows only starts the real one, which the
+    # system ends a moment after its launcher.
+    for _ in range(100):
+        try:
+            with acting.acting():
+                return
+        except AgentActing:
+            time.sleep(0.1)
+    pytest.fail("the lock outlived the process that held it")
 
 
 def test_the_lock_is_fixed_per_user_not_per_data_dir(tmp_path, monkeypatch):

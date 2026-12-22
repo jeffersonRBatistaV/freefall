@@ -984,6 +984,17 @@ class Session:
         """Frames show only the target app's windows (Private mode)."""
         return bool(self.target_app) and self.capture_mode == "app" and not self.local
 
+    def file_maker(self, spec):
+        """Writes files the planner asks for; None unless the app gave a folder."""
+        if not self.cfg.files_dir.strip():
+            return None
+        from pathlib import Path
+
+        from ..files import FileMaker
+
+        # Its own connection: a file is asked for while the planner still streams.
+        return FileMaker(get_provider(spec, self.cfg), Path(self.cfg.files_dir))
+
     def native_pointer(self, spec):
         """The planner's own model, when it is one that points better than it
         writes coordinates. It gets the frames the planner already gets."""
@@ -1028,6 +1039,7 @@ class Session:
             gate=WireGate(self, decision),
             printer=lambda _: None,
             pointer=None if guide else self.pointer() or self.native_pointer(provider or cfg.provider),  # the pointer lane clicks: never in Guide
+            files=self.file_maker(provider or cfg.provider) if planning and not guide else None,
             elements=self.elements if self.element_tables else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,

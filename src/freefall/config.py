@@ -117,6 +117,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Which display is captured, and the frame guard's allowed box.
         "display",
         "pointer_guard_box",
+        # The one folder the planner may write files into.
+        "files_dir",
         # Per-app notes go into the planner prompt: a user who turned them off
         # keeps them off whatever a cloned repo says.
         "app_notes",
@@ -209,6 +211,9 @@ class Config:
     # (FREEFALL_ACTING_TURNS) with a longer max_seconds.
     acting_turns: int = 0
     max_seconds: float = 120.0
+    # `file "name" "..."`: the only folder it writes into. "": no such line.
+    # Set by an app that runs on the same computer as the brain.
+    files_dir: str = ""
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5

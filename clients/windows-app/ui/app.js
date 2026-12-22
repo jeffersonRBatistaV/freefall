@@ -190,6 +190,8 @@ function handleAgent(e) {
     case "label":
       // Only until the first step shows: the steps say it from then on.
       if (e.label === "Thinking" && !(steps && steps.children.length) && !thinking) thinking = label(t("thinking"));
+      // A whole file takes the model a while, and is no step of the client's.
+      if (e.label.startsWith("Writing ")) label(t("writing", { name: e.label.slice(8) }));
       break;
     case "say":
       feed(el("div", { class: "reply" }, e.text));

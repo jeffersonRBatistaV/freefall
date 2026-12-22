@@ -65,6 +65,7 @@ VERBS = {
     "open",
     "ink",
     "copy",
+    "file",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
@@ -412,6 +413,15 @@ def parse_line(
         if label is None:
             return bad('point X Y takes an optional quoted label: point X Y "label"')
         return Command("point_at", {"x": xy[0], "y": xy[1], "label": label}, raw, index)
+
+    if verb == "file":
+        fm = re.fullmatch(r'"([^"]{1,300})"\s*:?\s*(".*")', rest, re.S)
+        if fm is None:
+            return bad('file needs a name and what it holds: file "index.html" "..."') if verb_word.islower() else None
+        what = _unquote(fm.group(2)).strip()
+        if not what:
+            return bad('file needs what it holds: file "index.html" "..."')
+        return Command("file", {"name": fm.group(1).strip(), "text": what}, raw, index)
 
     if verb in INK_VERBS:
         return draw.parse(verb, verb_word, rest, raw, index, in_bounds, (width, height), elements, Command)
