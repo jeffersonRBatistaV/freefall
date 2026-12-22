@@ -6,13 +6,14 @@
 //! on the target's window in Private mode; what the agent holds is tracked
 //! and released (`keys::drive`, `Input::release_all`).
 
-use std::time::Duration;
+use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::Input;
 use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{ERROR_INVALID_WINDOW_HANDLE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
@@ -113,24 +114,38 @@ fn target_at(p: POINT, target: TargetBinding) -> Option<HWND> {
 
 fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     // SAFETY: PostMessageW copies the values; the window was checked to be the target's.
-    unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
+    unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(|e| {
+        // The window closed meanwhile (a dialog, a menu): the next picture shows it.
+        if e.code() == ERROR_INVALID_WINDOW_HANDLE.to_hresult() {
+            "off_target_window".into()
+        } else {
+            err("post")(e)
+        }
+    })
 }
 
 /// Time for the target to take a posted key before the text behind it.
 const AFTER_KEY: Duration = Duration::from_millis(100);
+thread_local! {
+    static LAST_KEY: Cell<Option<Instant>> = const { Cell::new(None) };
+}
 
 fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
     let mut focus: Option<HWND> = None;
-    let mut key_before = false;
     for m in msgs {
-        if key_before && matches!(m, Msg::Char { .. }) {
+        if matches!(m, Msg::Char { .. }) && let Some(at) = LAST_KEY.get() {
             // An app that gets a key looks in its queue for the character that
             // goes with it: one posted right behind Return is taken for it and
             // lost (LibreOffice: "=B2-C2" on a new row arrived as "B2-C2").
-            std::thread::sleep(AFTER_KEY);
+            // The same after a click that ends the edit of another cell. The
+            // key or click may be the line before this one.
+            std::thread::sleep(AFTER_KEY.saturating_sub(at.elapsed()));
+            LAST_KEY.set(None);
         }
-        key_before = matches!(m, Msg::Key { .. });
+        if matches!(m, Msg::Key { .. } | Msg::Mouse { .. }) {
+            LAST_KEY.set(Some(Instant::now()));
+        }
         match m {
             Msg::Mouse { msg, x, y, wparam } => {
                 let screen = POINT {

@@ -159,6 +159,13 @@ def test_the_model_is_told_what_changed_and_when_it_goes_in_circles():
     for shown in (empty, cart, empty, cart):
         Brain._note_screen_change(b, shown)
     assert "circles" in b.feedback[-1]
+    # It is reminded of the values on the screens it is not on.
+    b.feedback = []
+    dark, stats = frozenset({'checkbox "Dark" = "on"'}), frozenset({'checkbox "Share" = "off"'})
+    for shown in (dark, stats, dark, stats, dark):
+        Brain._note_screen_change(b, shown)
+    assert any('said' in f and 'checkbox "Share" = "off"' in f for f in b.feedback)
+    assert not b._circling
     # Waiting for a slow page is not going in circles.
     b._acted_last, b.feedback = False, []
     for _ in range(5):

@@ -11,7 +11,7 @@ def brain(changes):
     return SimpleNamespace(
         _turn_actions=[], _prev_actions=[], _repeat_streak=0, _refused_streak=0,
         _refused_turn=False, _repeat_blocked=[], feedback=[], cfg=SimpleNamespace(guide=False, dry_run=False),
-        _effective=[], _double_holds=0, _double_blocked=[], _double_held=[], _acted_last=False, _typed_turns={},
+        _effective=[], _double_holds=0, _double_blocked=[], _double_held=[], _acted_last=False, _circling=False, _typed_turns={},
         ring=SimpleNamespace(changes=changes),
     )
 

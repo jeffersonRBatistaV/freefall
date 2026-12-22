@@ -893,12 +893,15 @@ impl<T: Transport> Client<T> {
                 self.field = t.iter().find(|e| e.n == Some(r.n)).cloned();
                 text.clone()
             }
-            Line::Type { text } if selected => text.clone(),
-            // Into the clicked field itself: a posted click does not always
-            // move the focus before the letters arrive.
+            Line::Type { text } if selected => {
+                let Some(field) = self.field.clone() else {
+                    return Some(Err("background_shortcut: no field was clicked before ctrl+a".into()));
+                };
+                return Some(self.type_into(target, &field, text, true));
+            }
             Line::Type { text } if !text.contains(['\n', '\t']) => {
                 let field = self.field.clone()?;
-                return self.set_field(target, &field, AxAction::Insert(text.clone())).ok().map(Ok);
+                return Some(self.type_into(target, &field, text, false));
             }
             Line::Press { keys } if matches!(keys.as_slice(), [k] if k == "delete" || k == "backspace") => {
                 if !selected {
@@ -922,10 +925,39 @@ impl<T: Transport> Client<T> {
         Some(self.set_field(target, &field, AxAction::Replace(text)))
     }
 
-    fn set_field(&mut self, target: TargetBinding, field: &AxElement, action: AxAction) -> Result<Value, String> {
+    /// Text for the field that was clicked: its keys, as from the keyboard,
+    /// so the app reacts to them (LibreOffice's name box ignores a value set
+    /// from outside). A field the keys did not reach gets its value set.
+    fn type_into(
+        &mut self,
+        target: TargetBinding,
+        field: &AxElement,
+        text: &str,
+        replace: bool,
+    ) -> Result<Value, String> {
+        if text.contains(['\n', '\t']) || replace && self.set_field(target, field, AxAction::Replace(String::new())).is_err()
+        {
+            let action = if replace { AxAction::Replace } else { AxAction::Insert };
+            return self.set_field(target, field, action(text.to_string()));
+        }
+        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let before = self.find_field(target, field)?.value;
+        let line = Line::Type { text: text.to_string() };
+        let via = self.b.input.post(&plan::plan(&line, &m)?, self.cfg.mode, Some(target))?;
+        for ms in [80, 150, 300] {
+            std::thread::sleep(Duration::from_millis(ms));
+            // Gone or changed: the app took the keys.
+            if self.find_field(target, field).map_or(true, |f| f.value != before) {
+                return Ok(json!({ "via": via }));
+            }
+        }
+        self.set_field(target, field, AxAction::Insert(text.to_string()))
+    }
+
+    /// The same field now; an error message above it may have moved it.
+    fn find_field(&mut self, target: TargetBinding, field: &AxElement) -> Result<AxElement, String> {
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
-        // The same field; an error message above it may have moved it.
         let now = privacy::element_table(&tree, target, m.frame)
             .0
             .into_iter()
@@ -933,8 +965,12 @@ impl<T: Transport> Client<T> {
                 (&e.role, &e.title, &e.label, &e.placeholder, &e.id)
                     == (&field.role, &field.title, &field.label, &field.placeholder, &field.id)
             })
-            .min_by_key(|e| (e.x - field.x).abs() + (e.y - field.y).abs())
-            .ok_or("stale_target")?;
+            .min_by_key(|e| (e.x - field.x).abs() + (e.y - field.y).abs());
+        Ok(now.ok_or("stale_target")?)
+    }
+
+    fn set_field(&mut self, target: TargetBinding, field: &AxElement, action: AxAction) -> Result<Value, String> {
+        let now = self.find_field(target, field)?;
         if now.enabled == Some(false) {
             return Err("element_disabled".into());
         }

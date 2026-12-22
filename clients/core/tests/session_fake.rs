@@ -319,10 +319,11 @@ fn background_select_all_then_type_replaces_a_field_on_windows() {
         ]),
     );
     assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
+    // The keys go first (the fake field ignores them), then its value is set.
     let acts: Vec<AxAction> = h.acted.borrow().iter().map(|(_, a)| a.clone()).collect();
     let replace = |t: &str| AxAction::Replace(t.into());
     let insert = |t: &str| AxAction::Insert(t.into());
-    assert_eq!(acts, [replace("+54 1"), insert("2"), replace(""), replace("x"), insert("y")]);
+    assert_eq!(acts, [replace(""), insert("+54 1"), insert("2"), replace(""), replace("x"), insert("y")]);
     // Pressing the field clicks it; what is typed next goes into it.
     let el = json!({"table": "t1", "n": 1});
     let posted = h.posted.borrow().len();
@@ -339,7 +340,7 @@ fn background_select_all_then_type_replaces_a_field_on_windows() {
     );
     let ok: Vec<bool> = r.iter().map(|r| r["ok"] == json!(true)).collect();
     assert_eq!(ok, [true, true, true, true, false], "{r:?}");
-    assert_eq!(h.posted.borrow().len(), posted + 5, "the click (3 events) and tab (2)");
+    assert_eq!(h.posted.borrow().len(), posted + 6, "the click (3 events), the text and tab (2)");
     assert_eq!(h.acted.borrow().last().unwrap().1, insert("z"));
 }
 

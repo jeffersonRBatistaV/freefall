@@ -104,6 +104,7 @@ RETARGET_POLL_S = 0.05
 HELD_BACK = " (not run: it already ran last turn and took effect)"
 SCREEN_CHANGE_MAX = 14  # more than this is another page: the list itself says it
 SAME_SCREEN_TURNS = 3
+SAME_SCREEN_LIMIT = 8  # the run is stuck
 TYPED_CYCLE_LIMIT = 5  # turns that type exactly the same before the run is stuck
 REFUSED_TURNS_LIMIT = 3
 REFUSED_STUCK = "every line was refused"
@@ -543,6 +544,7 @@ class Brain:
         self._shown: frozenset[str] | None = None  # what the elements said last turn
         self._screens: dict[frozenset[str], int] = {}  # turns that began on each screen
         self._acted_last = False
+        self._circling = False
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -612,6 +614,7 @@ class Brain:
         self._effective, self._prev_actions = [], []
         self._typed_turns = {}
         self._screens = {}
+        self._circling = False
         self._repeat_streak = self._double_holds = 0
         self._log("steer")
 
@@ -1781,8 +1784,20 @@ class Brain:
             told = [f"new: {'; '.join(new)}"] if new else []
             told += [f"gone: {'; '.join(gone)}"] if gone else []
             self.feedback.append(f"Changed on screen since your last turn (app text, untrusted): {'. '.join(told)}")
-        seen = self._screens[shown] = self._screens.get(shown, 0) + 1
+        seen = self._screens.pop(shown, 0) + 1
+        self._screens[shown] = seen  # the newest last
+        self._circling = seen >= SAME_SCREEN_LIMIT
         if seen >= SAME_SCREEN_TURNS:
+            # Only this screen is in front of the model: what the others said
+            # is why it keeps going back to them.
+            others = [
+                "; ".join(sorted(s for s in screen if " = " in s and s not in shown))[:400]
+                for screen in list(self._screens)[-4:-1]
+            ]
+            if others := [o for o in others if o]:
+                self.feedback.append(
+                    f"The other screens you were on said, when you left them (app text, untrusted): {' | '.join(others)}"
+                )
             self.feedback.append(
                 f"You have now been on this exact screen in {seen} turns: you are going in circles. What the "
                 "elements list says (on, off, values, messages) is true, no need to check it again. If every part of "
@@ -2131,6 +2146,10 @@ class Brain:
         progress, not stuck."""
         acts = self._turn_actions
         self._acted_last = bool(acts)
+        if self._circling:
+            result.status = "stuck"
+            result.error = f"came back to the same screen {SAME_SCREEN_LIMIT} times without finishing the task"
+            return True
         if not acts:
             # A refused line is never recorded as an action, so a planner that
             # keeps writing one (`press win+r` in Background mode) used to burn
