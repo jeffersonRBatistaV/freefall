@@ -29,6 +29,15 @@ fn program(id: &str) -> String {
     letters(id.rsplit('.').next().unwrap_or(&id))
 }
 
+/// Other names of the app a user asks for, in the order to try them. VSCodium
+/// is VS Code's own build without Microsoft's name.
+pub fn names_for(name: &str) -> Vec<&str> {
+    match letters(name).as_str() {
+        "vscode" | "code" | "visualstudiocode" => vec![name, "Visual Studio Code", "VSCodium"],
+        _ => vec![name],
+    }
+}
+
 /// The app a name means: its exact display name, then its program name
 /// ("Calculator" for "Calculadora"), then the only name that starts with it
 /// or holds it as whole words. Several equal candidates open nothing.
@@ -139,6 +148,12 @@ mod tests {
         assert_eq!(got("Chrome").unwrap(), "Google Chrome");
         assert_eq!(got("Visual Studio").unwrap(), "Visual Studio Code");
         assert_eq!(got("Paint").unwrap(), "Paint");
+    }
+
+    #[test]
+    fn vs_code_falls_back_to_vscodium() {
+        assert_eq!(names_for("VSCode"), ["VSCode", "Visual Studio Code", "VSCodium"]);
+        assert_eq!(names_for("Paint"), ["Paint"]);
     }
 
     #[test]

@@ -204,6 +204,13 @@ def test_recoverable_table_and_prompts():
     assert recoverable("background_focus: x", "drive") is None  # never in Drive: fail closed
     for mode in ("drive", "guide"):
         assert recoverable("no_target_app", mode) is None
+    # Drive goes on after a line the client refused before posting anything...
+    assert "app that is already open" in recoverable("open_not_found", "drive")
+    assert recoverable("bad_command: element has no press action", "drive")
+    # ... and stops for the user's input, blocked input and what it does not know.
+    for error in ("interrupted: user input while typing", "bad_command: interrupted by the user",
+                  "input: SendInput was blocked part way", "off_target_window: the target app is not in front", "new"):
+        assert recoverable(error, "drive") is None
     for error in ("stale_target", "open_failed", "", None, "deny"):
         assert recoverable(error, "background") is None
     # The terminal runner has no open command: its prompt is unchanged.

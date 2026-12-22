@@ -392,6 +392,27 @@ RECOVERY_HINTS = {
     "what it holds); if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
 }
+# Drive uses the real pointer and keyboard, so it fails closed: the user's own
+# input, a stop, blocked input or an unknown error end the task. These end only
+# the turn: the client refused the line before posting anything, or (the last
+# one) says how far it may have got. One of them used to end the whole task
+# (live: open "Visual Studio Code" where it is not installed).
+DRIVE_RECOVERY_HINTS = {
+    "open_not_found": RECOVERY_HINTS["open_not_found"]
+    + " If the user named an app that is not here, look for one that does the same job, or tell them with say.",
+    "open_invalid_url": "that link cannot be opened. Check how it is written.",
+    "open_scheme_refused": "only web pages and mail drafts open by link.",
+    "element_disabled": RECOVERY_HINTS["element_disabled"],
+    "off_target_element": RECOVERY_HINTS["off_target_element"],
+    "bad_command: element has no press action": "it cannot be pressed by number. Click its position instead: click X Y.",
+    "bad_command: element takes no text": "it is not a text field. Click where the text goes, then type.",
+    "bad_command: the field is read-only": "that field cannot be changed. Look for another way.",
+    "bad_command: could not read the current field value": "click the field, then type.",
+    "bad_command: point outside the frame": "that point is outside the screenshot.",
+    "bad_command: release Shift": "the user was holding a key. Nothing was typed: write the line again.",
+    "off_target_window: another window came to the front while typing": "part of the text may be written. Look at "
+    "what is on the screen now, deal with the new window, and type only what is missing.",
+}
 MAX_JUDGED = 2  # done checks by the planner's model in one run
 JUDGED_LINES = 60
 JUDGE_TIMEOUT_S = 25
@@ -417,7 +438,11 @@ def _cmd_serial(cmd_id) -> int:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
+        return None
+    if mode == "drive":
+        return next((hint for start, hint in DRIVE_RECOVERY_HINTS.items() if error.startswith(start)), None)
+    if mode not in ("background", "dry-run"):
         return None
     return RECOVERY_HINTS.get(error.split(":")[0].strip())
 
@@ -664,7 +689,8 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                why = f": {error[:120]}" if isinstance(error, str) and error else ""
+                self.killswitch.trigger(f"command failed or denied{why}")
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:

@@ -53,6 +53,19 @@ pub fn installed() -> Result<Vec<App>, String> {
     Ok(out)
 }
 
+/// The installed app one of its names means ("vscode" is VSCodium here).
+fn find(name: &str) -> Result<App, String> {
+    let apps = installed()?;
+    let mut first = None;
+    for n in launch_names::names_for(name) {
+        match launch_names::pick(&apps, n) {
+            Ok(app) => return Ok(app.clone()),
+            Err(e) => first = first.or(Some(e)),
+        }
+    }
+    Err(first.unwrap_or_else(|| "open_not_found".into()))
+}
+
 fn shell_open(target: &str, forward: bool) -> Result<(), String> {
     let target = HSTRING::from(target);
     let show = if forward { SW_SHOWNORMAL } else { SW_SHOWNOACTIVATE };
@@ -113,8 +126,7 @@ impl Launcher for WinLauncher {
         if forward && switch_to(name) {
             return Ok(Opened { kind: "app", app: Some(name.trim().into()) });
         }
-        let apps = installed()?;
-        let app = launch_names::pick(&apps, name)?;
+        let app = find(name)?;
         // An app that runs under its translated name.
         if !(forward && switch_to(&app.name)) {
             shell_open(&format!("shell:AppsFolder\\{}", app.id), forward)?;
