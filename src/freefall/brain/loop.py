@@ -2077,8 +2077,10 @@ class Brain:
                 return True
             self.feedback.append(
                 "You wrote again the same actions that already ran last turn: " + "; ".join(self._double_blocked)
-                + ". They were not run a second time and will not be. Read the screen now: if it shows the task "
-                "is done, write done; otherwise do the next, different step."
+                + ". They were not run a second time and will not be, so the screen still shows the result of "
+                "the first run. Read the screen now: if it shows the task is done, write done and report only "
+                "what the screen shows, never the result of actions that did not run; otherwise do the next, "
+                "different step."
             )
             return False
         self._double_holds = 0

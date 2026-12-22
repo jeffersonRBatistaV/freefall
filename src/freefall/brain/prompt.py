@@ -365,7 +365,9 @@ def build_context(
         # pressed ÷ 4 = again (62.5). Say plainly these already happened.
         lines.append(
             "Those commands already ran for this task. Check the screen: if it shows the task is done, write done "
-            "now. Never repeat a step that already took effect (a calculation, a sent message, typed text)."
+            "now. Never repeat a step that already took effect (a calculation, a sent message, typed text). "
+            "The user wrote the task before these commands ran: \"that result\", \"it\" or \"the number\" in it "
+            "mean what was on screen when they asked, not what your own commands produced since."
         )
     if feedback:
         lines.append("Feedback: " + " | ".join(feedback[-6:]))
