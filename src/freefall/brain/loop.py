@@ -557,6 +557,7 @@ class Brain:
         self._screens: dict[frozenset[str], int] = {}  # turns that began on each screen
         self._acted_last = False
         self._circling = False
+        self._typed_ever: set[str] = set()  # type lines this run has written
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -2300,6 +2301,14 @@ class Brain:
         progress, not stuck."""
         acts = self._turn_actions
         self._acted_last = bool(acts)
+        fresh = {a for a in acts if a.startswith(("type ", "write "))} - self._typed_ever
+        if fresh:
+            # Text never typed before is progress even when nothing in view
+            # changes: a list that grows below the window looks the same
+            # after each new row.
+            self._typed_ever |= fresh
+            self._screens = dict.fromkeys(self._screens, 0)
+            self._circling = False
         if self._circling:
             result.status = "stuck"
             result.error = f"came back to the same screen {SAME_SCREEN_LIMIT} times without finishing the task"

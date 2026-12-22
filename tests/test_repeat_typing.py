@@ -11,7 +11,7 @@ def brain(changes):
     return SimpleNamespace(
         _turn_actions=[], _prev_actions=[], _repeat_streak=0, _refused_streak=0,
         _refused_turn=False, _repeat_blocked=[], feedback=[], cfg=SimpleNamespace(guide=False, dry_run=False),
-        _effective=[], _double_holds=0, _double_blocked=[], _double_held=[], _fields_typed=lambda: [], _field_went_wrong=lambda: False, _turn_cmds=[], _acted_last=False, _circling=False, _typed_turns={},
+        _effective=[], _double_holds=0, _double_blocked=[], _double_held=[], _fields_typed=lambda: [], _field_went_wrong=lambda: False, _turn_cmds=[], _acted_last=False, _circling=False, _typed_ever=set(), _screens={}, _typed_turns={},
         ring=SimpleNamespace(changes=changes),
     )
 
@@ -77,3 +77,13 @@ def test_one_action_that_keeps_changing_the_screen_is_not_held():
     for _ in range(3):
         assert write(b, ["scroll down 5"]) == []
         after(b, moved=True)
+
+
+def test_new_text_on_a_screen_that_looks_the_same_is_progress():
+    b = brain(0)
+    b._screens = {frozenset({"list"}): 7}
+    b._circling = True
+    assert not turn(b, ['type #21 "Row 9"', "press #22"]), "a new row below the window"
+    assert b._screens == {frozenset({"list"}): 0}
+    b._circling = True
+    assert turn(b, ['type #21 "Row 9"', "press #22"]), "the same text again is not"
