@@ -207,6 +207,10 @@ def test_recoverable_table_and_prompts():
     # Drive goes on after a line the client refused before posting anything...
     assert "app that is already open" in recoverable("open_not_found", "drive")
     assert recoverable("bad_command: element has no press action", "drive")
+    for error in ("the text did not reach the field: click where it goes, then type", "a slider takes a number",
+                  "the slider is at 50, it did not take 70", "this slider goes from 0 to 100",
+                  "this drag follows the real mouse, which Background does not use"):
+        assert recoverable("bad_command: " + error, "background")
     # ... and stops for the user's input, blocked input and what it does not know.
     for error in ("interrupted: user input while typing", "bad_command: interrupted by the user",
                   "input: SendInput was blocked part way", "off_target_window: the target app is not in front", "new"):

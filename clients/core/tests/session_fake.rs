@@ -7,7 +7,7 @@ use freefall_client_core::backend::{AxAction, Input};
 use freefall_client_core::fakes::{self, FakeHandles};
 use freefall_client_core::media;
 use freefall_client_core::plan::PlannedEvent;
-use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
+use freefall_client_core::privacy::{self, AxNode, CaptureScope, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::*;
 use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
 use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
@@ -1427,4 +1427,426 @@ fn a_field_that_takes_only_keys_is_typed_and_checked() {
             assert_eq!(r["error"], json!("bad_command: the field did not take that text"));
         }
     }
+}
+
+fn login_tree() -> Vec<AxNode> {
+    let field = |title: &str, rect| AxNode {
+        role: "field".into(),
+        title: Some(title.into()),
+        enabled: true,
+        owner: Some(APP),
+        rect,
+        ..Default::default()
+    };
+    let mut password = field("Password", [100, 200, 200, 30]);
+    password.secure = true;
+    password.value = Some("hunter2".into());
+    vec![
+        field("User", [100, 100, 200, 30]),
+        password,
+        button("Sign in", [100, 300, 80, 30], true),
+    ]
+}
+
+#[test]
+fn a_password_field_is_listed_by_role_and_frame_and_never_typed_into_without_a_yes() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    h.tree.borrow_mut().extend(login_tree());
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let table = brain.expect("ax.elements");
+    assert_eq!(
+        table["elements"][1],
+        json!({"n": 2, "role": "password", "x": 100, "y": 200, "w": 200, "h": 30}),
+        "role and frame only"
+    );
+    assert!(!table.to_string().contains("hunter2") && !table.to_string().contains("Password"));
+
+    let bg = |id: &str, line: &str| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "background"});
+    let yes = |id: &str, line: &str| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "background", "confirmed": true});
+    let el = |n| json!({"table": "t1", "n": n});
+    let posted = |h: &FakeHandles| h.posted.borrow().len();
+
+    // Click into the password field, then type: refused until the yes.
+    let r = command(&mut brain, &mut c, json!([bg("c1", "click 150 215")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    let before = posted(&h);
+    let r = command(&mut brain, &mut c, json!([bg("c2", "type \"hunter2\"")]));
+    assert_eq!(
+        (r[0]["ok"].clone(), r[0]["error"].clone()),
+        (json!(false), json!("secure_field"))
+    );
+    assert_eq!(posted(&h), before, "nothing typed");
+    let r = command(
+        &mut brain,
+        &mut c,
+        // Return in the password field submits it: it needs its own yes.
+        json!([yes("c3", "type \"hunter2\""), yes("c4", "press return")]),
+    );
+    assert_eq!(
+        (r[0]["ok"].clone(), r[1]["ok"].clone()),
+        (json!(true), json!(true)),
+        "{r:?}"
+    );
+    assert!(posted(&h) > before, "typed after the yes");
+
+    // A click into the user field: typing there runs unasked.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([bg("c5", "click 150 115"), bg("c6", "type \"ada\"")]),
+    );
+    assert_eq!(
+        (r[0]["ok"].clone(), r[1]["ok"].clone()),
+        (json!(true), json!(true)),
+        "{r:?}"
+    );
+
+    // Any element line on the password row, with or without the yes, is
+    // refused first in Background: it would focus the field and steal the
+    // foreground. So the brain never asks for a line that cannot run, and
+    // the hint says how: click it, then type.
+    let before = posted(&h);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c7", "line": "type #2 \"x\"", "frame_seq": 1, "mode": "background", "element": el(2)},
+            {"cmd_id": "c8", "line": "type #2 \"x\"", "frame_seq": 1, "mode": "background", "element": el(2), "confirmed": true},
+            {"cmd_id": "c9", "line": "press #2", "frame_seq": 1, "mode": "background", "element": el(2)},
+            {"cmd_id": "c9b", "line": "focus #2", "frame_seq": 1, "mode": "background", "element": el(2)},
+        ]),
+    );
+    for res in &r {
+        assert_eq!(res["error"], json!(privacy::SECURE_BACKGROUND_FOCUS), "{r:?}");
+    }
+    assert!(privacy::SECURE_BACKGROUND_FOCUS.ends_with("click it, then type"));
+    assert_eq!(posted(&h), before, "nothing typed");
+    assert!(h.acted.borrow().is_empty(), "not focused");
+
+    // A click into the user field: typing runs unasked.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([bg("c10", "click 150 115"), bg("c11", "type \"y\"")]),
+    );
+    assert_eq!(
+        (r[0]["ok"].clone(), r[1]["ok"].clone()),
+        (json!(true), json!(true)),
+        "{r:?}"
+    );
+
+    // The OS reports the password field focused (Tab, autofocus): refused.
+    h.tree.borrow_mut()[1].focused = true;
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([bg("c12", "type \"y\""), yes("c13", "type \"y\"")]),
+    );
+    assert_eq!(r[0]["error"], json!("secure_field"));
+    assert_eq!(r[1]["ok"], json!(true));
+}
+
+fn login_session(mode: Mode) -> (Client<MemTransport>, Brain, FakeHandles) {
+    let (mut c, mut brain, h) = session(mode, true);
+    h.tree.borrow_mut().extend(login_tree());
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+    (c, brain, h)
+}
+
+#[test]
+fn a_confirmed_type_into_a_password_row_focuses_it_and_types_keys_in_drive() {
+    let (mut c, mut brain, h) = login_session(Mode::Drive);
+    c.cfg.drive_consent = true;
+    let drive = |id: &str, line: &str, confirmed: bool| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive", "element": {"table": "t1", "n": 2}, "confirmed": confirmed});
+    let before = h.posted.borrow().len();
+    let r = command(&mut brain, &mut c, json!([drive("d1", "type #2 \"x\"", false)]));
+    assert_eq!(r[0]["error"], json!("secure_field"), "{r:?}");
+    assert!(h.acted.borrow().is_empty(), "not even focused");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            drive("d2", "type #2 \"x\"", true),
+            {"cmd_id": "d3", "line": "type \"more\"", "frame_seq": 1, "mode": "drive"},
+        ]),
+    );
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert_eq!(
+        *h.acted.borrow(),
+        vec![(String::new(), AxAction::Focus)],
+        "focused by role and frame only, never an AX value"
+    );
+    assert!(h.posted.borrow().len() > before, "typed as keys");
+    assert_eq!(r[1]["error"], json!("secure_field"), "focus is there now");
+}
+
+fn bg(id: &str, line: &str) -> Value {
+    json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "background"})
+}
+
+fn yes(id: &str, line: &str) -> Value {
+    json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "background", "confirmed": true})
+}
+
+/// Found in review: Return and Space into a focused password field were
+/// posted without a yes.
+#[test]
+fn return_or_space_into_a_password_field_needs_a_yes() {
+    let (mut c, mut brain, h) = login_session(Mode::Background);
+    h.tree.borrow_mut()[1].focused = true;
+    let before = h.posted.borrow().len();
+    let lines = [
+        "press return",
+        "press enter",
+        "press space",
+        "press shift+return",
+        "press cmd+return",
+        "hold return",
+        "hold space",
+    ];
+    for (i, line) in lines.iter().enumerate() {
+        let r = command(&mut brain, &mut c, json!([bg(&format!("c{i}"), line)]));
+        assert_eq!(r[0]["error"], json!("secure_field"), "{line}: {r:?}");
+    }
+    assert_eq!(h.posted.borrow().len(), before, "nothing posted");
+    let r = command(&mut brain, &mut c, json!([yes("y1", "press return")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    // Other keys are not refused for the field: Tab moves on, Cmd+Space is a shortcut.
+    for (i, line) in ["press tab", "press cmd+space", "press escape"].iter().enumerate() {
+        let r = command(&mut brain, &mut c, json!([bg(&format!("o{i}"), line)]));
+        assert_eq!(r[0]["ok"], json!(true), "{line}: {r:?}");
+    }
+}
+
+/// Found in review: a focus read that fails (a timeout, a dead bus) counted as "not a
+/// password field", so the keys went out. It counts as one now.
+#[test]
+fn a_focus_read_that_fails_counts_as_a_password_field() {
+    let (mut c, mut brain, h) = login_session(Mode::Background);
+    *h.ax_fail.borrow_mut() = Some("probe: AX read timed out".into());
+    let before = h.posted.borrow().len();
+    for (i, line) in ["type \"hunter2\"", "press return", "press space"].iter().enumerate() {
+        let r = command(&mut brain, &mut c, json!([bg(&format!("c{i}"), line)]));
+        assert_eq!(r[0]["error"], json!("secure_field"), "{line}: {r:?}");
+    }
+    assert_eq!(h.posted.borrow().len(), before, "nothing posted");
+    let r = command(&mut brain, &mut c, json!([yes("y1", "type \"hunter2\"")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert!(h.posted.borrow().len() > before);
+}
+
+/// Found in review: the client reads focus once, before it types, so a Tab inside the
+/// line moves into a field it never checked (the password field). Such a
+/// line needs a yes; Tab at the end, with nothing after it, does not.
+#[test]
+fn a_tab_then_more_text_in_one_line_needs_a_yes() {
+    let (mut c, mut brain, h) = login_session(Mode::Background);
+    let r = command(&mut brain, &mut c, json!([bg("c1", "click 150 115")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    let before = h.posted.borrow().len();
+    for (i, line) in [
+        "type \"ada\\thunter2\"",
+        "type \"ada\\thunter2\\n\"",
+        "type \"ada\\t \"",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let r = command(&mut brain, &mut c, json!([bg(&format!("t{i}"), line)]));
+        assert_eq!(r[0]["error"], json!("secure_field"), "{line}: {r:?}");
+    }
+    assert_eq!(h.posted.borrow().len(), before, "nothing typed");
+    let r = command(&mut brain, &mut c, json!([yes("y1", "type \"ada\\thunter2\"")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([bg("c2", "click 150 115"), bg("c3", "type \"ada\\t\"")]),
+    );
+    assert_eq!(
+        (r[0]["ok"].clone(), r[1]["ok"].clone()),
+        (json!(true), json!(true)),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn dry_run_types_nothing_so_it_is_never_refused() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, true);
+    h.tree.borrow_mut().extend(login_tree());
+    h.tree.borrow_mut()[1].focused = true;
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "type \"x\"", "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    assert_eq!(r[0]["observed"]["via"], json!("dry-run"));
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn tabs_fill_a_table_unasked_where_no_password_field_is() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    let r = command(&mut brain, &mut c, json!([bg("c1", "type \"Name\\tTotal\\t42\"")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    *h.ax_fail.borrow_mut() = Some("probe: AX read timed out".into());
+    let r = command(&mut brain, &mut c, json!([bg("c2", "type \"Name\\tTotal\"")]));
+    assert_eq!(r[0]["error"], json!("secure_field"), "a failed read asks");
+}
+
+/// A page that moves the focus to a password field by itself: the text meant
+/// for the field clicked before does not go there without a yes.
+#[test]
+fn a_page_that_jumps_to_the_password_field_is_not_typed_into() {
+    let (mut c, mut brain, h) = session_of(Mode::Background, true, |cfg, _| cfg.platform = Some("windows".into()));
+    h.tree.borrow_mut().extend(login_tree());
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    let r = command(&mut brain, &mut c, json!([bg("c1", "click 150 115")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    for n in h.tree.borrow_mut().iter_mut().filter(|n| n.secure) {
+        n.focused = true;
+    }
+    let before = h.posted.borrow().len();
+    let r = command(&mut brain, &mut c, json!([bg("c2", "type \"ada\"")]));
+    assert_eq!(r[0]["error"], json!("secure_field"), "{r:?}");
+    assert_eq!(h.posted.borrow().len(), before, "nothing typed");
+}
+
+/// "›" beside a month's name moves when the name changes: three presses in
+/// one plan stopped at the second.
+#[test]
+fn a_control_pushed_aside_is_still_the_one_listed() {
+    let next = |x: i64, dialog: bool| {
+        let b = button("›", [x, 40, 20, 20], true);
+        if !dialog {
+            return b;
+        }
+        AxNode { role: "window".into(), title: Some("Otro".into()), dialog: true, rect: [0, 0, 300, 200], owner: Some(APP), children: vec![b], ..Default::default() }
+    };
+    let press = |change: &dyn Fn(&mut Vec<AxNode>)| {
+        let (mut c, mut brain, h) = session(Mode::Background, true);
+        *h.tree.borrow_mut() = vec![next(120, false)];
+        assert!(c.capture_once().unwrap());
+        while !brain.idle() {}
+        change(&mut h.tree.borrow_mut());
+        let r = command(&mut brain, &mut c, json!([{"cmd_id": "c1", "line": "press #1", "frame_seq": 1, "mode": "background", "element": {"table": "t1", "n": 1}}]));
+        r[0]["error"].clone()
+    };
+    assert_eq!(press(&|t| t[0].rect[0] = 83), json!(null));
+    assert_eq!(press(&|t| t[0].rect[0] = 20), json!("stale_target"), "too far");
+    assert_eq!(press(&|t| t[0].rect[2] = 60), json!("stale_target"), "another size too");
+    assert_eq!(press(&|t| { t[0].rect[0] = 90; t.push(next(140, false)); }), json!("stale_target"), "two of them");
+    assert_eq!(press(&|t| t[0] = next(100, true)), json!("stale_target"), "in a dialog now");
+}
+
+/// A web editor with a bold button above it. Text set through accessibility
+/// loses its last space, as in Chrome. `deaf`: the keys go somewhere else.
+#[derive(Default)]
+struct Editor {
+    posted: std::rc::Rc<std::cell::RefCell<Vec<(Mode, PlannedEvent)>>>,
+    acted: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    set: String,
+    carets: usize,
+    deaf: bool,
+}
+impl freefall_client_core::backend::Accessibility for Editor {
+    fn tree(&mut self, _: TargetBinding, _: [f64; 4], _: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        let mut text = self.set.clone();
+        for (_, e) in self.posted.borrow().iter().filter(|_| !self.deaf) {
+            if let PlannedEvent::Unicode { text: t } = e {
+                text.push_str(t);
+            }
+        }
+        let mut field = button("Text", [100, 100, 300, 80], true);
+        field.role = "field".into();
+        field.value = Some(text);
+        Ok(vec![field, button("B", [100, 60, 30, 30], true), button("Save", [100, 60, 200, 30], true)])
+    }
+    fn act(
+        &mut self,
+        _: TargetBinding,
+        e: &freefall_client_core::protocol::AxElement,
+        action: &freefall_client_core::backend::AxAction,
+    ) -> Result<&'static str, String> {
+        self.acted.borrow_mut().push(e.title.clone().unwrap_or_default());
+        if let freefall_client_core::backend::AxAction::Insert(t) = action {
+            self.set = t.trim_end().into();
+        }
+        Ok("ax")
+    }
+    fn caret_to_end(&mut self, _: TargetBinding, _: &freefall_client_core::protocol::AxElement) -> Result<(), String> {
+        self.carets += 1;
+        assert_eq!(self.carets, 1, "the caret is put at the end once");
+        Ok(())
+    }
+}
+
+#[test]
+fn a_bold_button_is_clicked_so_the_editor_keeps_the_caret() {
+    for deaf in [false, true] {
+        let input = freefall_client_core::fakes::FakeInput::default();
+        let (posted, acted) = (input.posted.clone(), std::rc::Rc::default());
+        let editor = Editor { posted: posted.clone(), acted: std::rc::Rc::clone(&acted), deaf, ..Default::default() };
+        let (mut c, mut brain, _) = session_of(Mode::Background, true, |cfg, b| {
+            cfg.platform = Some("windows".into());
+            b.ax = Box::new(editor);
+            b.input = Box::new(input);
+        });
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        let table = brain.expect("ax.elements")["table"].clone();
+        while !brain.idle() {}
+        // Numbered from the top: B, Save, Text.
+        let on = |id: &str, line: &str, n: u32| {
+            json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "background", "element": {"table": table, "n": n}})
+        };
+        let r = command(&mut brain, &mut c, json!([on("c1", "type #3 \"It is \"", 3), on("c2", "press #1", 1)]));
+        assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
+        assert_eq!(*acted.borrow(), ["Text"], "the button is not pressed through accessibility");
+        let events: Vec<_> = posted.borrow().iter().map(|(_, e)| e.clone()).collect();
+        assert!(matches!(&events[0], PlannedEvent::Unicode { text } if text == " "), "the space that was lost: {events:?}");
+        assert!(events.iter().any(|e| matches!(e, PlannedEvent::MouseDown { .. })), "{events:?}");
+        let r = command(&mut brain, &mut c, json!([bg("c3", "type \"urgent\"")]));
+        assert_eq!(r[0]["ok"], json!(!deaf), "said to be typed only when the field shows it: {r:?}");
+
+        // A wide button is no tool of the text: pressed as any other.
+        command(&mut brain, &mut c, json!([on("c4", "press #2", 2)]));
+        assert_eq!(acted.borrow().last().unwrap(), "Save");
+    }
+}
+
+/// A menu that opened between the picture and the reading of the elements was
+/// in the list with places that the picture did not have.
+#[test]
+fn a_window_that_opens_while_the_elements_are_read_is_in_the_picture_too() {
+    let grabs = std::rc::Rc::new(std::cell::RefCell::new(0));
+    let (mut c, mut brain, _) = session_of(Mode::Background, true, |_, b| {
+        let owner = Some(APP);
+        let window = |rect| WindowInfo { owner: APP, rect, on_screen: true };
+        b.capture = Box::new(fakes::FakeCapture {
+            windows: vec![window([100.0, 100.0, 640.0, 480.0])],
+            opens: Some(window([100.0, 60.0, 300.0, 200.0])),
+            grabs: grabs.clone(),
+            owner,
+            ..fakes::FakeCapture::new()
+        });
+    });
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    assert_eq!(brain.expect("media.frame.meta")["windows"], json!(2));
+    assert_eq!(brain.expect("ax.elements")["frame_seq"], json!(1));
+    assert_eq!(*grabs.borrow(), 2, "the first picture is not sent");
 }

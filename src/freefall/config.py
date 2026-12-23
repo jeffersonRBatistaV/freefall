@@ -105,6 +105,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "provider",
         "stt",
         "stt_early",
+        "stt_live",
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
         "live_provider",
@@ -271,6 +272,10 @@ class Config:
     # (audio/early.py). "auto": only when speech-to-text stays on this
     # computer; "on": any vendor (a cloud service may be called twice); "off".
     stt_early: str = "auto"
+    # Tell the app what was heard (`live.transcript`, audio/live_words.py).
+    # "off"; "final": the request once transcribed; "on": also the words while
+    # they are said, which sends a cloud service about three times the audio.
+    stt_live: str = "off"
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-live-1"
@@ -625,6 +630,11 @@ def load_config(
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    cfg.stt_live = str(cfg.stt_live or "off").strip().lower()
+    if cfg.stt_live not in ("off", "final", "on"):
+        raise ConfigError(
+            f"stt_live must be off, final or on, not {cfg.stt_live!r} (check FREEFALL_STT_LIVE or the config file)"
+        )
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local

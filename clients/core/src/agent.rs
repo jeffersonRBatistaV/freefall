@@ -19,7 +19,7 @@ use serde::Serialize;
 use crate::backend::Backends;
 use crate::consent;
 use crate::disclosure;
-use crate::protocol::{BrainEvent, Mode};
+use crate::protocol::{BrainEvent, Mode, brain::Speaker};
 use crate::safety::ConfirmPolicy;
 use crate::session::{Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
@@ -70,6 +70,8 @@ pub enum Event {
     Ready,
     /// What the agent is doing ("Thinking", "Paused", "Listening" ...).
     Label { label: String, detail: Option<String> },
+    /// What the user said, as understood so far; `last`: the whole request.
+    Heard { text: String, last: bool },
     /// A reply to show (and speak, when spoken replies are on).
     Say { text: String },
     /// A command line the brain planned, with where it acts on the screen
@@ -419,6 +421,10 @@ impl<T: Transport> Session<T> {
                     detail: l.detail,
                 });
             }
+            BrainEvent::Transcript(t) if t.role == Speaker::User => emit(Event::Heard {
+                text: t.text,
+                last: t.is_final == Some(true),
+            }),
             BrainEvent::Say(s) => emit(Event::Say { text: s.text }),
             BrainEvent::Commands(cmds) => {
                 for w in cmds.cmds {
@@ -450,6 +456,7 @@ impl<T: Transport> Session<T> {
             BrainEvent::ConfirmRequest(_)
             | BrainEvent::SessionCreated(_)
             | BrainEvent::AxQuery(_)
+            | BrainEvent::Transcript(_)
             | BrainEvent::Other(_) => {}
         }
     }

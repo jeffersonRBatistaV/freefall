@@ -12,7 +12,7 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GA_ROOT, GW_OWNER, GetAncestor, GetWindow, EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
@@ -85,7 +85,25 @@ pub fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut c_void)
 }
 
+/// The process whose app a window is part of: its own, or that of the window
+/// it was opened over, when `winlist::speaks_for` says it is the same app.
 pub fn pid_of(h: HWND) -> u32 {
+    let pid = real_pid_of(h);
+    // SAFETY: plain queries; a stale handle has no owner.
+    let over = unsafe { GetWindow(GetAncestor(h, GA_ROOT), GW_OWNER) }.unwrap_or_default();
+    if over.0.is_null() {
+        return pid;
+    }
+    let app = real_pid_of(over);
+    if app == 0 || app == pid {
+        return pid;
+    }
+    let image = |p| image_path(p).unwrap_or_default();
+    if winlist::speaks_for(&image(pid), &image(app)) { app } else { pid }
+}
+
+/// The process that made a window.
+pub fn real_pid_of(h: HWND) -> u32 {
     let mut pid = 0u32;
     // SAFETY: valid out pointer; an invalid hwnd yields pid 0.
     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };

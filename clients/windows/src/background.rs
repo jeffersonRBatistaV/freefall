@@ -17,6 +17,7 @@ use crate::keys::{self, Vk};
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
 pub const WM_CHAR: u32 = 0x0102;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_RBUTTONDOWN: u32 = 0x0204;
@@ -86,9 +87,15 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
     let mut buttons = 0usize;
     for e in events {
         match e {
-            PlannedEvent::MouseMove { x, y } => at = Some((*x, *y)),
+            PlannedEvent::MouseMove { x, y } => {
+                at = Some((*x, *y));
+                // Told only while a button is down: that is a drag.
+                if buttons != 0 {
+                    out.push(Msg::Mouse { msg: WM_MOUSEMOVE, x: *x, y: *y, wparam: buttons });
+                }
+            }
             PlannedEvent::MouseDown { button } | PlannedEvent::MouseUp { button } => {
-                let (x, y) = at.ok_or("bad_command: no point for the click")?;
+                let (x, y) = at.ok_or("bad_command: Background keeps no pointer: use click X Y or drag X1 Y1 X2 Y2")?;
                 let (down, up, mk) = button_msgs(*button);
                 let msg = if matches!(e, PlannedEvent::MouseDown { .. }) {
                     buttons |= mk;
@@ -256,7 +263,32 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_tells_the_app_the_way_with_the_button_down() {
+        use freefall_client_core::lines::parse;
+        use freefall_client_core::plan::{Mapping, plan};
+        let map = Mapping { region: [0.0, 0.0, 100.0, 100.0], frame: [100, 100] };
+        let msgs = messages(&plan(&parse("drag 10 10 70 34").unwrap(), &map).unwrap()).unwrap();
+        let mouse: Vec<_> = msgs
+            .iter()
+            .filter_map(|m| match m {
+                Msg::Mouse { msg, x, y, wparam } => Some((*msg, *x, *y, *wparam)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(mouse[0], (WM_LBUTTONDOWN, 10.5, 10.5, 1));
+        assert_eq!(mouse[1], (WM_MOUSEMOVE, 15.5, 12.5, 1));
+        assert_eq!(mouse[12], (WM_MOUSEMOVE, 70.5, 34.5, 1));
+        assert_eq!(mouse[13], (WM_LBUTTONUP, 70.5, 34.5, 0));
+        assert_eq!(mouse.len(), 14);
+        // An app starts a drag of its own between one move and the next.
+        assert_eq!(msgs.iter().filter(|m| matches!(m, Msg::Sleep { .. })).count(), 13);
+    }
+
+    #[test]
     fn wheel_deltas_match_drive_mode() {
+        assert_eq!(keys::notches(-280).collect::<Vec<_>>(), [-120, -120, -40]);
+        assert_eq!(keys::notches(120).collect::<Vec<_>>(), [120]);
+        assert_eq!(keys::notches(0).count(), 0);
         let ev = [
             PlannedEvent::MouseMove { x: 1.0, y: 2.0 },
             PlannedEvent::Scroll { dx: -1, dy: -2 },

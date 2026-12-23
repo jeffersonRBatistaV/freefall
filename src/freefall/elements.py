@@ -25,6 +25,9 @@ from typing import Any
 
 from .commands import element_name, element_role, quote
 
+# Password field roles (macOS AXSecureTextField; "password" from the Windows
+# and Linux clients; AT-SPI's own name, password text).
+SECURE_ROLES = {"AXSecureTextField", "password text", "password"}
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
@@ -48,6 +51,7 @@ ACTIONABLE = {
     "AXDisclosureTriangle",
     "AXTab",
     "AXTextField",
+    "AXSecureTextField",
     "AXTextArea",
     "AXSearchField",
     "AXComboBox",
@@ -204,7 +208,9 @@ def parse_table(data: dict) -> ElementTable:
         if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
             continue  # not on the frame: the model cannot see it, so it does not get it
         el: dict[str, Any] = {"role": role[:64], "x": x, "y": y, "w": ew, "h": eh}
-        for k in TEXT_KEYS:
+        # A password field is listed by role and frame only, so the gate can
+        # name it; whatever text a client sent with it is dropped.
+        for k in () if role in SECURE_ROLES else TEXT_KEYS:
             v = _clean_text(e.get(k))
             if v:
                 el[k] = v
@@ -266,16 +272,20 @@ class ElementStore:
             await self._replaced.wait()
         return self.latest
 
-    async def wait_for(self, seq: int, width: int, height: int, timeout: float = 0.3) -> ElementTable | None:
+    async def wait_for(self, seq: int, width: int, height: int, timeout: float | None = None) -> ElementTable | None:
         """The newest table for this frame size, waiting (bounded) for one
-        read at or after frame `seq` when the newest is older."""
+        read at or after frame `seq` when the newest is older. An office app
+        with a menu open takes the client over half a second to read: at 0.3 s
+        the model saw one turn in twelve with no elements, and guessed where to
+        click. Longer when the newest is for another size, as then there is none."""
         loop = asyncio.get_running_loop()
-        end = loop.time() + timeout
+        start = loop.time()
         while True:
             t = self.latest
             if t is not None and t.frame_seq >= seq:
                 break
-            left = end - loop.time()
+            fits = t is not None and t.fits(width, height)
+            left = start + (timeout if timeout is not None else 1.0 if fits else 3.0) - loop.time()
             if left <= 0 or self.received == 0:
                 break
             self._changed.clear()

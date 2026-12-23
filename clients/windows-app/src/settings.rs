@@ -18,6 +18,8 @@ pub struct Settings {
     pub stt: String,
     /// ISO 639-1 code, empty: detect.
     pub stt_language: String,
+    /// Show what is heard while the user talks (more audio to a paid service).
+    pub live_words: bool,
     /// The mode a new session starts in: dry-run, background, drive, guide.
     pub mode: String,
     /// The app Private and Background mode bind to (executable name).
@@ -54,6 +56,7 @@ impl Default for Settings {
             decider: "openai:gpt-6-luna".into(),
             stt: "openai:gpt-4o-mini-transcribe".into(),
             stt_language: String::new(),
+            live_words: true,
             mode: "dry-run".into(),
             private_app: String::new(),
             more_apps: Vec::new(),

@@ -202,8 +202,13 @@ pub struct AxNode {
     pub id: Option<String>,
     pub value: Option<String>,
     pub enabled: bool,
-    /// Password or other protected text: never listed, nor anything under it.
+    /// Password or other protected text: listed by role (`SECURE_ROLE`) and
+    /// frame only, never a name or value, and nothing under it is listed.
     pub secure: bool,
+    /// It has keyboard focus (UIA HasKeyboardFocus or the target's focus
+    /// window, AT-SPI STATE_FOCUSED). Read so the client knows when typing
+    /// would land in a password field; never sent.
+    pub focused: bool,
     pub owner: Option<TargetBinding>,
     pub rect: [i64; 4],
     /// A dialog, sheet or alert (AT-SPI dialog, alert or file chooser; a UI
@@ -258,6 +263,16 @@ pub fn dialog_text(d: &AxNode, binding: TargetBinding) -> String {
 }
 
 pub const MAX_ELEMENTS: usize = 150;
+/// The role of a password field in the element table. The brain reads it as
+/// a text field that always asks (credentials) and keeps no text with it.
+pub const SECURE_ROLE: &str = "password";
+/// The error of a line that would type into a password field without the
+/// user's yes on that line (`WireCommand::confirmed`). Nothing is typed.
+pub const SECURE_FIELD: &str = "secure_field";
+/// The error of an element line on a password row in Background mode: it
+/// would focus the field and bring the app to the front. A click into the
+/// field (Background keys follow it) and then a confirmed `type` work.
+pub const SECURE_BACKGROUND_FOCUS: &str = "background_focus: a password field is focused before typing, which would steal the foreground in Background mode; click it, then type";
 const CONTROLS: [&str; 13] = [
     "button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider", "document",
     "terminal",
@@ -269,8 +284,11 @@ const CONTENT: [&str; 2] = ["text", "image"];
 /// 150 (`truncated` when more: the front window's come first, and what a row
 /// says about itself last, so a dialog's own fields and buttons are always
 /// there). A window listed twice, by itself and inside its owner, counts
-/// once. Nodes of other processes, secure fields and
-/// their subtrees, and nodes whose centre is outside the frame are dropped.
+/// once. Nodes of other processes and their subtrees, everything under a
+/// password field, and nodes whose centre is outside the frame are dropped. A
+/// password field itself is listed by role (`SECURE_ROLE`) and frame only, so
+/// the brain's gate can tell that a click or typing lands in one; its name and
+/// value never leave.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
     /// Group, node, dialog text, and whether it only describes its row.
     type Found<'a> = Vec<(u8, &'a AxNode, Option<String>, bool)>;
@@ -285,11 +303,17 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         in_row: bool,
         out: &mut Found<'a>,
     ) {
-        if n.secure || n.owner != Some(binding) {
+        if n.owner != Some(binding) {
             return; // the whole subtree
         }
         let (cx, cy) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
         let inside = cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
+        if n.secure {
+            if inside && n.rect[2] > 1 && n.rect[3] > 1 {
+                out.push((if n.enabled { 0 } else { 1 }, n, None, false));
+            }
+            return; // nothing under it
+        }
         let group = if CONTROLS.contains(&n.role.as_str()) {
             Some(if n.enabled { 0 } else { 1 })
         } else if CONTENT.contains(&n.role.as_str()) {
@@ -345,27 +369,67 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         ranked.truncate(MAX_ELEMENTS);
     }
     let mut found: Found = ranked.into_iter().map(|(_, f)| f).collect();
-    found.sort_by_key(|(g, n, _, _)| (*g, n.rect[1], n.rect[0]));
+    // What is on top comes first: "Close" of a dialog, not of the window it covers.
+    found.sort_by_key(|(g, n, dialog, _)| (dialog.is_none(), *g, n.rect[1], n.rect[0]));
     let table = found
         .into_iter()
         .enumerate()
-        .map(|(i, (_, n, dialog, _))| AxElement {
-            n: Some(i as u32 + 1),
-            role: n.role.clone(),
-            title: n.title.clone(),
-            label: n.label.clone(),
-            placeholder: n.placeholder.clone(),
-            id: n.id.clone(),
-            value: n.value.clone(),
-            enabled: (!n.enabled).then_some(false),
-            dialog,
-            x: n.rect[0],
-            y: n.rect[1],
-            w: n.rect[2],
-            h: n.rect[3],
+        .map(|(i, (_, n, dialog, _))| {
+            if n.secure {
+                // Role and frame only: no name, value or dialog text.
+                AxElement {
+                    n: Some(i as u32 + 1),
+                    role: SECURE_ROLE.to_string(),
+                    x: n.rect[0],
+                    y: n.rect[1],
+                    w: n.rect[2],
+                    h: n.rect[3],
+                    ..Default::default()
+                }
+            } else {
+                AxElement {
+                    n: Some(i as u32 + 1),
+                    role: n.role.clone(),
+                    title: n.title.clone(),
+                    label: n.label.clone(),
+                    placeholder: n.placeholder.clone(),
+                    id: n.id.clone(),
+                    value: n.value.clone(),
+                    enabled: (!n.enabled).then_some(false),
+                    layer: dialog.is_some().then(|| "dialog".to_string()),
+                    dialog,
+                    x: n.rect[0],
+                    y: n.rect[1],
+                    w: n.rect[2],
+                    h: n.rect[3],
+                }
+            }
         })
         .collect();
     (table, truncated)
+}
+
+/// Whether typing would land in a password field of the bound target: one
+/// that has keyboard focus, or the one under `clicked` (the last click, in
+/// the frame pixels the tree was read in). Only roles, frames and focus are
+/// read; other processes' nodes are skipped.
+/// Whether the bound target shows a password field anywhere: then Tab may lead into one.
+pub fn has_secure(roots: &[AxNode], binding: TargetBinding) -> bool {
+    roots.iter().any(|n| n.owner == Some(binding) && (n.secure || has_secure(&n.children, binding)))
+}
+
+pub fn types_into_secure(roots: &[AxNode], binding: TargetBinding, clicked: Option<(i64, i64)>) -> bool {
+    fn walk(n: &AxNode, binding: TargetBinding, clicked: Option<(i64, i64)>) -> bool {
+        if n.owner != Some(binding) {
+            return false;
+        }
+        if n.secure {
+            let [x, y, w, h] = n.rect;
+            return n.focused || clicked.is_some_and(|(cx, cy)| cx >= x && cy >= y && cx < x + w && cy < y + h);
+        }
+        n.children.iter().any(|c| walk(c, binding, clicked))
+    }
+    roots.iter().any(|r| walk(r, binding, clicked))
 }
 
 /// `client.state.frontmost_app`: the target's name when it is frontmost, else
@@ -549,11 +613,17 @@ mod tests {
     }
 
     #[test]
-    fn element_table_holds_only_the_target_and_skips_secure_fields() {
+    fn element_table_holds_only_the_target_and_lists_password_fields_by_role_and_frame_only() {
         let mut login = node("group", "login", APP, [0, 0, 400, 300]);
         let mut password = node("field", "Password", APP, [10, 50, 200, 20]);
         password.secure = true;
+        password.label = Some("Your password".into());
+        password.placeholder = Some("hunter2 hint".into());
+        password.id = Some("pw".into());
+        password.value = Some("hunter2".into());
         password.children.push(node("text", "inner", APP, [12, 52, 10, 10]));
+        let mut other_pw = node("field", "Other password", OTHER, [10, 250, 200, 20]);
+        other_pw.secure = true;
         let mut disabled = node("button", "Later", APP, [10, 10, 50, 20]);
         disabled.enabled = false;
         login.children = vec![
@@ -563,22 +633,41 @@ mod tests {
             disabled,
             node("field", "User", APP, [10, 20, 200, 20]),
             node("button", "Other app", OTHER, [10, 200, 60, 20]),
+            other_pw,
             node("button", "Offscreen", APP, [5000, 5000, 10, 10]),
         ];
         let (table, truncated) = element_table(&[login], APP, [400, 300]);
         let names: Vec<_> = table
             .iter()
-            .map(|e| (e.n.unwrap(), e.title.clone().unwrap(), e.enabled))
+            .map(|e| (e.n.unwrap(), e.role.as_str(), e.title.clone(), e.enabled))
             .collect();
         assert_eq!(
             names,
             vec![
-                (1, "User".to_string(), None),
-                (2, "Sign in".to_string(), None),
-                (3, "Later".to_string(), Some(false)),
-                (4, "Welcome".to_string(), None),
+                (1, "field", Some("User".to_string()), None),
+                (2, SECURE_ROLE, None, None),
+                (3, "button", Some("Sign in".to_string()), None),
+                (4, "button", Some("Later".to_string()), Some(false)),
+                (5, "text", Some("Welcome".to_string()), None),
             ]
         );
+        // The password row: role and frame, nothing else, nothing under it.
+        assert_eq!(
+            table[1],
+            AxElement {
+                n: Some(2),
+                role: "password".into(),
+                x: 10,
+                y: 50,
+                w: 200,
+                h: 20,
+                ..Default::default()
+            }
+        );
+        let wire = serde_json::to_string(&table).unwrap();
+        for secret in ["hunter2", "Your password", "\"pw\"", "inner", "Other password"] {
+            assert!(!wire.contains(secret), "{secret} leaked: {wire}");
+        }
         assert!(!truncated);
         let many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
         let (table, truncated) = element_table(&many, APP, [400, 300]);
@@ -613,6 +702,10 @@ mod tests {
             "omitted outside"
         );
         assert_eq!(serde_json::to_value(ok).unwrap()["dialog"], text);
+        // The password row in it: role and frame only, no dialog text.
+        let pw = table.iter().find(|e| e.role == SECURE_ROLE).unwrap();
+        assert_eq!((pw.title.as_deref(), pw.dialog.as_deref()), (None, None));
+        assert!(!serde_json::to_string(&table).unwrap().contains("hunter2"));
     }
 
     #[test]
@@ -629,6 +722,37 @@ mod tests {
         let mut long = node("window", &"x".repeat(500), APP, [0, 0, 400, 300]);
         long.dialog = true;
         assert_eq!(dialog_text(&long, APP).chars().count(), DIALOG_LIMIT);
+    }
+
+    #[test]
+    fn typing_lands_in_a_password_field_when_it_has_focus_or_was_clicked() {
+        let mut window = node("window", "Sign in", APP, [0, 0, 400, 300]);
+        let mut password = node("field", "Password", APP, [10, 50, 200, 20]);
+        password.secure = true;
+        let mut foreign = node("field", "Other", OTHER, [10, 200, 200, 20]);
+        foreign.secure = true;
+        foreign.focused = true;
+        let mut user = node("field", "User", APP, [10, 20, 200, 20]);
+        user.focused = true;
+        window.children = vec![user, password, foreign];
+        let roots = [window];
+        assert!(!types_into_secure(&roots, APP, None), "a focused plain field");
+        assert!(
+            types_into_secure(&roots, APP, Some((20, 55))),
+            "clicked into the password field"
+        );
+        assert!(
+            !types_into_secure(&roots, APP, Some((20, 25))),
+            "clicked into the user field"
+        );
+        assert!(
+            !types_into_secure(&roots, APP, Some((20, 205))),
+            "another app's field is never read"
+        );
+        let mut focused = roots.clone();
+        focused[0].children[1].focused = true;
+        assert!(types_into_secure(&focused, APP, None), "the password field has focus");
+        assert!(types_into_secure(&focused, APP, Some((20, 25))));
     }
 
     #[test]

@@ -105,6 +105,14 @@ pub fn is_frame_host_image(image_path: &str) -> bool {
         .is_some_and(|f| f.eq_ignore_ascii_case(FRAME_HOST_IMAGE))
 }
 
+/// A window of process `helper`, opened over a window of process `app`, is the
+/// app's own: the same program (Chrome shows its Open and Save dialogs from a
+/// process of its own), or the system's file picker.
+pub fn speaks_for(helper: &str, app: &str) -> bool {
+    let picker = |p: &str| p.get(1..).is_some_and(|p| p.eq_ignore_ascii_case(r":\Windows\System32\PickerHost.exe"));
+    !helper.is_empty() && !app.is_empty() && (helper.eq_ignore_ascii_case(app) || picker(helper))
+}
+
 /// The app process a top-level window belongs to, and the window UI
 /// Automation starts from. A Store app frame is attributed to the app's own
 /// process through its CoreWindow child, so binding Calculator never binds
@@ -170,6 +178,34 @@ pub fn paint_order(windows: &[(isize, WindowInfo)], binding: TargetBinding) -> V
         .filter(|(_, w)| w.owner == binding && w.on_screen)
         .map(|(h, w)| (*h, w.rect))
         .collect()
+}
+
+/// A top-level window that may take the keys of an app that says none has the
+/// focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyWindow {
+    pub handle: isize,
+    /// Not blocked by a dialog of its own.
+    pub enabled: bool,
+    /// It has a title bar.
+    pub titled: bool,
+    /// It refuses to be activated (a tooltip, a floating toolbar).
+    pub passive: bool,
+}
+
+/// Where keys go then, of `windows` bottom first: where the last click went,
+/// as for a person, else the topmost with a title bar, else the topmost that
+/// can be activated, else the topmost. (Chrome keeps small bubbles above its
+/// window: text typed after a toolbar button went to one of them and was lost.)
+pub fn key_window(windows: &[KeyWindow], clicked: isize) -> Option<isize> {
+    let open = |w: &&KeyWindow| w.enabled && !w.passive;
+    let top = || windows.iter().rev();
+    top()
+        .find(|w| w.handle == clicked && w.enabled)
+        .or_else(|| top().filter(open).find(|w| w.titled))
+        .or_else(|| top().find(open))
+        .or_else(|| windows.last())
+        .map(|w| w.handle)
 }
 
 /// The first non-null window of `candidates` (focus, caret, active), else
@@ -437,6 +473,13 @@ mod tests {
         assert!(!is_frame_host_image(r"C:\Windows\Temp\ApplicationFrameHost.exe.evil"));
         assert!(!is_frame_host_image(r"C:\x\NotApplicationFrameHost.exe"));
         assert!(!is_frame_host_image(""));
+
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        assert!(speaks_for(&chrome.to_uppercase(), chrome));
+        assert!(speaks_for(r"C:\Windows\System32\PickerHost.exe", chrome));
+        assert!(!speaks_for(r"C:\x\Windows\System32\PickerHost.exe", chrome));
+        assert!(!speaks_for(r"C:\Users\a\chrome.exe", chrome), "another program of the same name");
+        assert!(!speaks_for("", ""), "unreadable");
     }
 
     #[test]
@@ -626,6 +669,15 @@ mod tests {
 
     #[test]
     fn keys_go_to_the_focus_then_caret_then_active_window() {
+        let w = |handle, enabled, titled, passive| KeyWindow { handle, enabled, titled, passive };
+        let chrome = [w(1, true, true, false), w(2, true, false, false), w(3, true, false, true)];
+        assert_eq!(key_window(&chrome, 0), Some(1), "not the bubbles above it");
+        assert_eq!(key_window(&chrome, 2), Some(2), "but the one that was clicked");
+        assert_eq!(key_window(&chrome, 9), Some(1), "a clicked one that closed is no more");
+        let dialog = [w(1, false, true, false), w(4, true, true, false)];
+        assert_eq!(key_window(&dialog, 1), Some(4), "a dialog blocks the clicked window");
+        assert_eq!(key_window(&[w(5, true, false, false)], 0), Some(5));
+        assert_eq!(key_window(&[], 0), None);
         assert_eq!(first_window(&[7, 8, 9], 1), 7);
         assert_eq!(
             first_window(&[0, 8, 9], 1),

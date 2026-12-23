@@ -80,6 +80,18 @@ def test_one_action_that_keeps_changing_the_screen_is_not_held():
         after(b, moved=True)
 
 
+def test_the_same_press_again_and_a_refused_batch_are_not_held():
+    # Live: "next month" was held on the second turn, and the date was out of reach.
+    b = brain(0)
+    for _ in range(3):
+        assert write(b, ["press #49"] * 2) == []
+        after(b, moved=True)
+    b, batch = brain(0), ["press #14", "press #19"]
+    b._rejected_turn = True
+    assert write(b, batch) == [] and not after(b, moved=True)
+    assert write(b, batch) == [], "part of it never ran"
+
+
 def test_new_text_on_a_screen_that_looks_the_same_is_progress():
     b = brain(0)
     b._screens = {frozenset({"list"}): 7}

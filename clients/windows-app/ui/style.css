@@ -192,6 +192,8 @@ button:disabled { cursor: not-allowed; }
   overflow-wrap: anywhere;
 }
 .request:first-child { margin-top: 0; }
+/* Still listening: these words may change. */
+.request.hearing { color: var(--ink-2); }
 
 /* What the agent did: steps hanging from a descent line. */
 .steps {

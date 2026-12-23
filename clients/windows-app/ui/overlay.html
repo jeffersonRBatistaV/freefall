@@ -51,6 +51,14 @@
     .tag.card { background: #251d40 !important; font-weight: 400; padding: 10px 12px; }
     .tag.plain { background: none !important; box-shadow: none; text-shadow: 0 0 3px #000, 0 0 3px #000; }
     .tag.badge { min-width: 26px; padding: 2px 8px; border-radius: 13px; text-align: center; }
+    /* What the microphone heard, while the panel is out of sight. */
+    #heard {
+      position: absolute; left: 50%; bottom: 72px; transform: translateX(-50%); max-width: min(760px, 80vw);
+      padding: 12px 20px; border-radius: 12px; background: #251d40; color: #fff; text-align: center;
+      font: 600 18px/1.4 "Segoe UI Variable Text", "Segoe UI", sans-serif; overflow-wrap: anywhere;
+      box-shadow: 0 4px 16px rgba(20, 33, 61, .4); opacity: 0; transition: opacity .25s; pointer-events: none;
+    }
+    #heard.on { opacity: 1; }
     @media (prefers-reduced-motion: reduce) {
       #c { transition: opacity .2s; }
       #ink .draw { animation: none; stroke-dashoffset: 0; }
@@ -63,6 +71,7 @@
     <svg viewBox="0 0 256 256"><path d="M128 20 L196 150 L144 140 L128 236 L112 140 L60 150 Z" fill="#ff7a59" stroke="#fff" stroke-width="14" stroke-linejoin="round" transform="rotate(-30 128 20)"/></svg>
     <div id="line"></div>
   </div>
+  <div id="heard" aria-hidden="true"></div>
   <script src="overlay.js"></script>
 </body>
 </html>

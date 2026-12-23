@@ -27,6 +27,8 @@ pub struct ModelSetup {
     pub stt: String,
     /// ISO 639-1 code for speech-to-text, empty: detect.
     pub stt_language: String,
+    /// Show the words while they are said, not only once the request ends.
+    pub live_words: bool,
     /// Key environment variables for the brain (name, value).
     pub keys: Vec<(String, String)>,
 }
@@ -89,6 +91,9 @@ pub fn brain_command(python: &Path, addr: SocketAddr, token: &str, setup: &Model
         if std::env::var_os(name).is_none() {
             cmd.env(name, value);
         }
+    }
+    if std::env::var_os("FREEFALL_STT_LIVE").is_none() {
+        cmd.env("FREEFALL_STT_LIVE", if setup.live_words { "on" } else { "final" });
     }
     // Files the user asks for: the brain runs on this computer.
     if std::env::var_os("FREEFALL_FILES_DIR").is_none()
@@ -288,6 +293,7 @@ mod tests {
             decider: "openai:gpt-6-luna".into(),
             stt: "openai:gpt-4o-mini-transcribe".into(),
             stt_language: "es".into(),
+            live_words: true,
             keys: vec![("OPENAI_API_KEY".into(), "sk-test".into())],
         };
         let args = s.args();
@@ -313,6 +319,8 @@ mod tests {
                 .any(|(k, v)| *k == "OPENAI_API_KEY" && v.is_some_and(|v| v == "sk-test"))
         );
         assert!(!cmd.get_args().any(|a| a.to_string_lossy().contains("sk-test")));
+        let live = envs.iter().find(|(k, _)| *k == "FREEFALL_STT_LIVE");
+        assert!(live.is_some_and(|(_, v)| v.is_some_and(|v| v == "final")), "the request is shown in any case");
         assert_eq!(key_env("openai"), Some("OPENAI_API_KEY"));
         assert_eq!(key_env("nope"), None);
     }

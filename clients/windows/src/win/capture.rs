@@ -340,7 +340,12 @@ impl WinCapture {
         Ok((img, m.rect))
     }
 
-    fn window_image(&mut self, hwnd: isize) -> Result<&Bgra, String> {
+    fn window_image(&mut self, hwnd: isize, rect: [f64; 4]) -> Result<Bgra, String> {
+        #[cfg(debug_assertions)]
+        if unseen::wanted() {
+            return unseen::window(probe::hwnd(hwnd), rect);
+        }
+        let _ = rect;
         if !self.streams.contains_key(&hwnd) {
             // SAFETY: a top-level window handle of the bound target, checked by the caller.
             let item: GraphicsCaptureItem =
@@ -348,7 +353,7 @@ impl WinCapture {
             self.streams.insert(hwnd, Stream::open(&self.d3d, item)?);
         }
         let d3d = &self.d3d;
-        self.streams.get_mut(&hwnd).unwrap().latest(d3d)
+        self.streams.get_mut(&hwnd).unwrap().latest(d3d).cloned()
     }
 
     fn encode(&self, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
@@ -359,6 +364,73 @@ impl WinCapture {
             height: img.height,
             owner,
         })
+    }
+}
+
+/// Tests on a desktop nobody sees (CreateDesktop): Windows composes, and so
+/// captures, only the desktop on the screen, but a window there still draws
+/// itself when asked. Debug builds only, with FREEFALL_TEST_UNSEEN_DESKTOP=1.
+#[cfg(debug_assertions)]
+mod unseen {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+        DeleteObject, GetDC, GetDIBits, HDC, ReleaseDC, SelectObject,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    use windows::core::BOOL;
+
+    use crate::frame::{self, Bgra};
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn PrintWindow(hwnd: HWND, dc: HDC, flags: u32) -> BOOL;
+    }
+    const RENDER_FULL_CONTENT: u32 = 2;
+
+    pub fn wanted() -> bool {
+        std::env::var("FREEFALL_TEST_UNSEEN_DESKTOP").as_deref() == Ok("1")
+    }
+
+    /// `rect`: the window's visible bounds, `[x, y, w, h]`.
+    pub fn window(h: HWND, rect: [f64; 4]) -> Result<Bgra, String> {
+        let mut r = RECT::default();
+        // SAFETY: every handle made here is released here; the buffer holds w*h 32-bit pixels.
+        unsafe {
+            GetWindowRect(h, &mut r).map_err(|e| format!("capture: window rect: {e}"))?;
+            let (w, t) = (r.right - r.left, r.bottom - r.top);
+            if w <= 0 || t <= 0 {
+                return Err("capture: empty window".into());
+            }
+            let mut data = vec![0u8; w as usize * t as usize * 4];
+            let screen = GetDC(None);
+            let dc = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, w, t);
+            let old = SelectObject(dc, bitmap.into());
+            let drawn = PrintWindow(h, dc, RENDER_FULL_CONTENT).as_bool();
+            SelectObject(dc, old);
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -t,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let rows = GetDIBits(dc, bitmap, 0, t as u32, Some(data.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(dc);
+            ReleaseDC(None, screen);
+            if !drawn || rows != t {
+                return Err("capture: the window did not draw itself".into());
+            }
+            let img = Bgra::from_rows(w as u32, t as u32, w as usize * 4, &data)?;
+            frame::crop(&img, [r.left as f64, r.top as f64], rect)
+        }
     }
 }
 
@@ -443,7 +515,7 @@ impl Capture for WinCapture {
         self.streams.retain(|k, _| *k < 0 || live.contains(k));
         let mut images: Vec<(Bgra, [f64; 4], [f64; 4])> = Vec::new();
         for (hwnd, rect, part) in wanted {
-            let img = self.window_image(hwnd)?.clone();
+            let img = self.window_image(hwnd, rect)?;
             // Checked again after the read: a Store frame can be handed to
             // another app between the check above and the capture. Its pixels
             // are dropped, never composited.

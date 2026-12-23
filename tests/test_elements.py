@@ -341,6 +341,20 @@ def test_direct_pixel_click_on_send_asks_with_the_local_decider():
     asyncio.run(run())
 
 
+def test_a_slow_table_for_a_window_of_another_size_is_waited_for():
+    async def go():
+        loop, s = asyncio.get_running_loop(), ElementStore()
+        t0 = loop.time()
+        assert await s.wait_for(2, W, H) is None
+        assert loop.time() - t0 < 0.5, "a client that sends none is not waited for"
+        # A window of another size, read slowly: the turn starts with its table.
+        s.put(ElementTable("t1", 2, W + 9, H, {}))
+        loop.call_later(1.2, lambda: s.put(ElementTable("t2", 3, W, H, {})))
+        assert (await s.wait_for(3, W, H)).table == "t2"
+
+    asyncio.run(go())
+
+
 def test_direct_click_waits_for_the_table_of_its_frame():
     # The client sends the table just after the frame. A direct click judged
     # against the older table (no Send in it) ran without asking.

@@ -39,6 +39,14 @@ pub fn wheel_units(lines: i64) -> Option<i16> {
         .and_then(|units| i16::try_from(units).ok())
 }
 
+/// A long scroll as a wheel gives it, notch by notch. Chrome scrolls less than
+/// a page for one turn of the wheel, however far: 4000 pixels moved 250.
+pub fn notches(delta: i32) -> impl Iterator<Item = i32> {
+    let one = WHEEL_DELTA as i32;
+    let rest = delta % one;
+    std::iter::repeat_n(one * delta.signum(), (delta / one).unsigned_abs() as usize).chain((rest != 0).then_some(rest))
+}
+
 /// Left and right Shift, Ctrl, Alt and Windows keys: input must not start
 /// while the user holds one, or plain input would become a different
 /// shortcut. Side-specific codes, so a key the agent itself holds (left
@@ -586,14 +594,7 @@ pub fn records_with(
                     (MOUSEEVENTF_WHEEL, i32::from(up)),
                     (MOUSEEVENTF_HWHEEL, -i32::from(left)),
                 ] {
-                    if data != 0 {
-                        out.push(Record::Mouse {
-                            dx: 0,
-                            dy: 0,
-                            data,
-                            flags,
-                        });
-                    }
+                    out.extend(notches(data).map(|data| Record::Mouse { dx: 0, dy: 0, data, flags }));
                 }
             }
             PlannedEvent::KeyDown { key } | PlannedEvent::KeyUp { key } => {
@@ -735,7 +736,8 @@ mod tests {
             records(&ev(PlannedEvent::Scroll { dx: 0, dy: 819 }), screen)
                 .unwrap()
                 .len(),
-            1
+            273,
+            "a record for each notch"
         );
         assert!(records(&ev(PlannedEvent::KeyDown { key: ";".into() }), screen).is_err());
     }
@@ -757,16 +759,20 @@ mod tests {
         let screen = [0, 0, 1920, 1080];
         let planned = |line: &str| plan(&parse(line).unwrap(), &map).unwrap();
         let wheel = |line: &str| -> Vec<(u32, i32)> {
-            records(&planned(line), screen)
-                .unwrap()
-                .into_iter()
-                .filter_map(|r| match r {
-                    Record::Mouse { data, flags, .. } if flags & (MOUSEEVENTF_WHEEL | MOUSEEVENTF_HWHEEL) != 0 => {
-                        Some((flags, data))
-                    }
-                    _ => None,
-                })
-                .collect()
+            // Whole distances: no record is more than a notch.
+            let mut out: Vec<(u32, i32)> = Vec::new();
+            for r in records(&planned(line), screen).unwrap() {
+                let Record::Mouse { data, flags, .. } = r else { continue };
+                if flags & (MOUSEEVENTF_WHEEL | MOUSEEVENTF_HWHEEL) == 0 {
+                    continue;
+                }
+                assert!(data.abs() <= WHEEL_DELTA as i32);
+                match out.last_mut() {
+                    Some((f, sum)) if *f == flags => *sum += data,
+                    _ => out.push((flags, data)),
+                }
+            }
+            out
         };
         // "scroll down" (360 px, three notches) scrolls down three notches.
         assert_eq!(wheel("scroll 10 10 0 360"), [(MOUSEEVENTF_WHEEL, -360)]);

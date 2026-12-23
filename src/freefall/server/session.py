@@ -19,6 +19,7 @@ from .. import draw, instant
 from ..act.events import sync_held
 from ..app_notes import AppNotes
 from ..audio import local_speech
+from ..audio.live_words import LiveWords
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
@@ -281,6 +282,7 @@ class Session:
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
         self.audio = bytearray()
+        self.words: LiveWords | None = None  # shown while they are said (stt_live)
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
         self.job = None
@@ -555,6 +557,7 @@ class Session:
                 return
             self.audio.extend(payload)
             self.feed_early(payload)
+            self.feed_words(payload)
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
@@ -618,6 +621,27 @@ class Session:
         if self.early is not None:
             self.early.cancel()
             self.early = None
+        self.end_words()
+
+    def end_words(self):
+        words, self.words = self.words, None
+        if words is not None:
+            words.cancel()
+
+    def feed_words(self, payload):
+        if self.cfg.stt_live != "on":
+            return
+        if self.words is None:
+            try:
+                self.words = LiveWords(make_stt(self.cfg.stt, self.cfg), 24000, self.show_words)
+            except Exception:
+                return  # the release says what is wrong
+        self.words.feed(payload)
+
+    async def show_words(self, text: str, final: bool = False) -> None:
+        """What was heard, for the app to show."""
+        if self.cfg.stt_live != "off":
+            await self.emit("live.transcript", role="user", text=text, final=final)
 
     def feed_early(self, payload):
         if self.early is None:
@@ -676,6 +700,7 @@ class Session:
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
+            await self.show_words(text, final=True)
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
@@ -798,6 +823,7 @@ class Session:
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
+                self.end_words()
                 self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
                 self.audio.clear()
             case "input.text.append":

@@ -19,21 +19,18 @@ use freefall_client_core::protocol::AxElement;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Descendants, TreeScope_Subtree, UIA_AutomationIdPropertyId,
+    IUIAutomationRangeValuePattern, IUIAutomationTextPattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, UIA_TextPatternId, IUIAutomationTogglePattern, IUIAutomationValuePattern, UIA_RangeValuePatternId, TreeScope_Descendants, TreeScope_Subtree, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_HelpTextPropertyId, UIA_EditControlTypeId, UIA_ListItemControlTypeId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
-    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
-    UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId, UIA_WindowIsModalPropertyId,
+    UIA_EditControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_ListItemControlTypeId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::WindowsAndMessaging::{
     CB_GETCURSEL, CBN_EDITCHANGE, CBN_EDITUPDATE, CBN_SELCHANGE, CBN_SELENDOK, EN_CHANGE, GetDlgCtrlID, GetParent,
-    GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COMMAND,
+    SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COMMAND,
 };
-use windows::core::BSTR;
+use windows::core::{Interface, BSTR};
 
 use super::probe;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
@@ -54,6 +51,8 @@ const _: () = {
     assert!(UIA_IsDialogPropertyId.0 == property::IS_DIALOG);
     assert!(UIA_SelectionItemIsSelectedPropertyId.0 == property::IS_SELECTED);
     assert!(UIA_ToggleToggleStatePropertyId.0 == property::TOGGLE_STATE);
+    assert!(UIA_HasKeyboardFocusPropertyId.0 == property::HAS_KEYBOARD_FOCUS);
+    assert!(UIA_NativeWindowHandlePropertyId.0 == property::NATIVE_WINDOW_HANDLE);
 };
 
 /// Bounds of one read, so a huge app cannot stall the session.
@@ -102,14 +101,27 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+    /// While a window is read: the process that made it for the app, and the app.
+    helper: Option<(u32, u32)>,
 }
+
+/// How long one read or action waits for an app that does not answer.
+const GIVES_UP_MS: u32 = 8000;
 
 impl WinAx {
     pub fn new(background: bool) -> Result<WinAx, String> {
         // SAFETY: COM is initialized (MTA) by win::init.
         unsafe {
-            let uia: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
+            // Windows 8's object lets a call to an app that hangs give up; by
+            // default it waits 20 seconds, and the brain ends a session that
+            // is silent for that long.
+            let uia: IUIAutomation = match CoCreateInstance::<_, IUIAutomation2>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) {
+                Ok(uia) => {
+                    let _ = uia.SetTransactionTimeout(GIVES_UP_MS);
+                    uia.cast().map_err(err("CUIAutomation8"))?
+                }
+                Err(_) => CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?,
+            };
             let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
             for id in property::CACHED {
                 cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
@@ -128,6 +140,7 @@ impl WinAx {
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
+                helper: None,
             })
         }
     }
@@ -147,7 +160,12 @@ impl WinAx {
                 help_text: e.CachedHelpText().map(|s| s.to_string()).unwrap_or_default(),
                 is_enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
                 is_password,
-                process_id: e.CachedProcessId().unwrap_or(0) as u32,
+                has_keyboard_focus: e.CachedHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false),
+                native_window: e.CachedNativeWindowHandle().map(|h| h.0 as isize).unwrap_or(0),
+                process_id: match (e.CachedProcessId().unwrap_or(0) as u32, self.helper) {
+                    (pid, Some((helper, app))) if pid == helper => app,
+                    (pid, _) => pid,
+                },
                 class_name: e.CachedClassName().map(|s| s.to_string()).unwrap_or_default(),
                 is_dialog: cached_bool(e, property::IS_DIALOG),
                 is_modal: cached_bool(e, property::WINDOW_IS_MODAL),
@@ -166,6 +184,15 @@ impl WinAx {
                 && let Ok(v) = p.CurrentValue()
             {
                 out.value = Some(uia::clip_value(&v.to_string()));
+            }
+            if control_type == uia::control::SLIDER
+                && !is_password
+                && !under_password
+                && out.value.as_deref().unwrap_or_default().is_empty()
+                && let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
+                && let Ok(v) = p.CurrentValue()
+            {
+                out.value = Some(v.to_string());
             }
             if !is_password && !under_password && out.value.is_none() {
                 let toggle = cached_i32(e, property::TOGGLE_STATE);
@@ -219,6 +246,77 @@ impl WinAx {
     }
 }
 
+/// A press that is not waited for to the end: a classic button answers only
+/// when the dialog it opened is closed, and the session was gone by then. What
+/// it did shows on the screen.
+fn press(live: &IUIAutomationElement, act: UiaAct) -> windows::core::Result<()> {
+    const ANSWERS_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+    struct Element(IUIAutomationElement);
+    // SAFETY: UI Automation's client objects are free-threaded, and every
+    // thread here is in the multithreaded apartment (win::init).
+    unsafe impl Send for Element {}
+    let (done, answer) = std::sync::mpsc::channel();
+    let live = Element(live.clone());
+    std::thread::spawn(move || {
+        let live = live;
+        let e = &live.0;
+        // SAFETY: pattern calls on a live element of the bound target.
+        let r = unsafe {
+            match act {
+                UiaAct::Invoke => {
+                    e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).and_then(|p| p.Invoke())
+                }
+                UiaAct::Toggle => {
+                    e.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId).and_then(|p| p.Toggle())
+                }
+                UiaAct::Select => e
+                    .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                    .and_then(|p| p.Select()),
+                UiaAct::Expand => e
+                    .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                    .and_then(|p| p.Expand()),
+                _ => e
+                    .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
+                    .and_then(|p| p.DoDefaultAction()),
+            }
+        };
+        let _ = done.send(r);
+    });
+    answer.recv_timeout(ANSWERS_WITHIN).unwrap_or(Ok(()))
+}
+
+/// A slider to a value. Text was added to the value it had, as in a field:
+/// "70" on one at 50 made 5070, which it took as its maximum, 100.
+fn slide(live: &IUIAutomationElement, text: &str) -> Result<&'static str, String> {
+    let want = uia::slider_number(text).ok_or("bad_command: a slider takes a number")?;
+    // SAFETY: RangeValuePattern on a live, non-password element of the target.
+    unsafe {
+        let p = live
+            .GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
+            .map_err(|_| "bad_command: this slider cannot be set by number: drag it")?;
+        if p.CurrentIsReadOnly().is_ok_and(|b| b.as_bool()) {
+            return Err("bad_command: the slider is read-only".into());
+        }
+        if let (Ok(min), Ok(max)) = (p.CurrentMinimum(), p.CurrentMaximum())
+            && max > min
+            && !(min..=max).contains(&want)
+        {
+            return Err(format!("bad_command: this slider goes from {min} to {max}"));
+        }
+        p.SetValue(want).map_err(act_error)?;
+        for _ in 0..12 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if p.CurrentValue().is_ok_and(|v| (v - want).abs() < 1e-3) {
+                return Ok("ax-value");
+            }
+        }
+        match p.CurrentValue() {
+            Ok(v) => Err(format!("bad_command: the slider is at {v}, it did not take {want}")),
+            Err(_) => Err("bad_command: the slider did not take that value".into()),
+        }
+    }
+}
+
 /// A drop-down that only takes one of its options says nothing when it drops
 /// a text: "Elige…" plus "Ana Ruiz" was reported as typed, and the form went
 /// out without it. Tried once more as the whole value, then refused.
@@ -229,6 +327,7 @@ fn choose(
     before: &str,
     text: &str,
     whole: bool,
+    pid: u32,
 ) -> Result<(), String> {
     // SAFETY: ValuePattern on a live, non-password element of the target.
     let value = || unsafe {
@@ -239,10 +338,13 @@ fn choose(
     // The box inside shows what is really chosen: LibreOffice answered "C" for
     // the list, kept "A" inside, and sorted by the wrong column.
     // SAFETY: a search and ValuePattern under the same live element.
-    let inside = || unsafe {
+    let field = || unsafe {
         let edit = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_EditControlTypeId.0)).ok()?;
-        let field = live.FindFirst(TreeScope_Descendants, &edit).ok()?;
-        let p = field.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?;
+        live.FindFirst(TreeScope_Descendants, &edit).ok()
+    };
+    // SAFETY: ValuePattern on that field.
+    let inside = || unsafe {
+        let p = field()?.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?;
         p.CurrentValue().ok().map(|v| v.to_string())
     };
     let took = || {
@@ -257,6 +359,20 @@ fn choose(
     };
     if took() {
         return Ok(());
+    }
+    // One to type in ("File name:"): what is typed need not be an option, and
+    // its list stays closed (opened, it hung the file dialog).
+    if whole && let Some(field) = field() {
+        // SAFETY: ValuePattern on the field inside the same live element.
+        let set = unsafe {
+            field
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .and_then(|p| p.SetValue(&BSTR::from(text)))
+        };
+        if set.is_ok() && inside().as_deref() == Some(text) {
+            tell(&field, pid);
+            return Ok(());
+        }
     }
     // SAFETY: as above.
     let set = unsafe {
@@ -308,12 +424,9 @@ fn tell_window(h: HWND, pid: u32) {
         (h, &[CBN_EDITUPDATE, CBN_EDITCHANGE])
     };
     let to = parent(control);
-    let mut owner = 0;
-    // SAFETY: plain queries with a valid out pointer.
-    let id = unsafe {
-        GetWindowThreadProcessId(to, Some(&mut owner));
-        GetDlgCtrlID(control) as usize & 0xffff
-    };
+    let owner = probe::pid_of(to);
+    // SAFETY: a plain query.
+    let id = unsafe { GetDlgCtrlID(control) as usize & 0xffff };
     if to.is_invalid() || owner != pid {
         return;
     }
@@ -397,21 +510,43 @@ impl Accessibility for WinAx {
         for hwnd in winlist::ax_windows(&classes) {
             // A Store app is read from its CoreWindow: the frame around it
             // belongs to the frame host, and to_ax drops other processes' nodes.
-            let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
+            let (pid, root_hwnd) = probe::owner_of(probe::hwnd(hwnd));
             if pid != target.pid {
                 continue; // changed owner between the list and the read
             }
             // SAFETY: a window of the target, checked just above.
-            let root = match unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root), &self.cache) } {
+            let root = match unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root_hwnd), &self.cache) } {
                 Ok(r) => r,
                 Err(_) => continue, // closed between the list and the read
             };
+            let made_by = probe::real_pid_of(probe::hwnd(hwnd));
+            self.helper = (made_by != pid && root_hwnd == hwnd).then_some((made_by, pid));
             let mut e = self.read(&root, false, 0)?;
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }
+        // Keys in Background go to the target's focus window even while
+        // another app is in front (UIA then reports no keyboard focus).
+        if let Ok(h) = super::input::focus_window(target) {
+            for e in &mut self.last {
+                uia::mark_focus_window(e, h.0 as isize);
+            }
+        }
         let start = probe::memo_start_time();
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
+    }
+
+    fn caret_to_end(&mut self, target: TargetBinding, field: &AxElement) -> Result<(), String> {
+        let start = probe::memo_start_time();
+        let found = uia::locate(&self.last, field, &start, target).filter(|e| !e.is_password).ok_or("stale_target")?;
+        let live = self.store.get(found.handle).ok_or("stale_target")?;
+        // SAFETY: TextPattern on a live, non-password element of the target.
+        let put = || unsafe {
+            let all = live.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?.DocumentRange()?;
+            all.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &all.Clone()?, TextPatternRangeEndpoint_End)?;
+            all.Select()
+        };
+        put().map_err(act_error)
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
@@ -422,6 +557,12 @@ impl Accessibility for WinAx {
         let live = self.store.get(found.handle).ok_or("stale_target")?.clone();
         let mut e = found;
         e.patterns = Self::patterns(&live);
+        if e.control_type == uia::control::SLIDER
+            && !e.is_password
+            && let AxAction::Insert(text) | AxAction::Replace(text) = action
+        {
+            return slide(&live, text);
+        }
         // The current text, to append to (never read for a password field:
         // plan_act refuses those before anything is read or written).
         let current = if matches!(action, AxAction::Insert(_) | AxAction::Replace(_)) && !e.is_password {
@@ -453,21 +594,9 @@ impl Accessibility for WinAx {
         // SAFETY: pattern calls on a live element of the bound target.
         unsafe {
             match &act {
-                UiaAct::Invoke => live
-                    .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-                    .and_then(|p| p.Invoke()),
-                UiaAct::Toggle => live
-                    .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-                    .and_then(|p| p.Toggle()),
-                UiaAct::Select => live
-                    .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
-                    .and_then(|p| p.Select()),
-                UiaAct::Expand => live
-                    .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
-                    .and_then(|p| p.Expand()),
-                UiaAct::DefaultAction => live
-                    .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
-                    .and_then(|p| p.DoDefaultAction()),
+                UiaAct::Invoke | UiaAct::Toggle | UiaAct::Select | UiaAct::Expand | UiaAct::DefaultAction => {
+                    press(&live, act.clone())
+                }
                 UiaAct::Focus => live.SetFocus(),
                 UiaAct::SetValue(v) => live
                     .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
@@ -479,7 +608,7 @@ impl Accessibility for WinAx {
             && e.control_type == uia::control::COMBO_BOX
             && !text.is_empty()
         {
-            choose(&self.uia, &live, current.as_deref().unwrap_or_default(), text, !in_libreoffice)?;
+            choose(&self.uia, &live, current.as_deref().unwrap_or_default(), text, !in_libreoffice, target.pid as u32)?;
         }
         if matches!(act, UiaAct::SetValue(_)) {
             tell(&live, target.pid as u32);

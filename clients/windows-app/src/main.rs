@@ -130,6 +130,7 @@ fn model_setup(s: &Settings) -> ModelSetup {
         decider: s.decider.clone(),
         stt: s.stt.clone(),
         stt_language: s.stt_language.clone(),
+        live_words: s.live_words,
         keys,
     }
 }
@@ -298,6 +299,7 @@ fn forward(app: &AppHandle, event: Event) {
     match &event {
         Event::Planned { x: Some(x), y: Some(y), line, .. } => companion(app, Some((*x, *y)), line),
         Event::Draw { drawing } => draw(app, drawing),
+        Event::Heard { text, .. } => caption(app, text),
         Event::Task { state, .. } if state != "active" => {
             companion(app, None, "");
             come_back(app);
@@ -374,6 +376,19 @@ fn draw(app: &AppHandle, d: &Drawing) {
     }
     let _ = overlay.show();
     let _ = app.emit_to("overlay", "draw", d);
+}
+
+/// What is heard, at the foot of the screen while the panel is out of sight:
+/// the talk shortcut works from any app.
+fn caption(app: &AppHandle, text: &str) {
+    let seen = app.get_webview_window("main").is_some_and(|w| {
+        w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true) && w.is_focused().unwrap_or(false)
+    });
+    let Some(overlay) = app.get_webview_window("overlay") else { return };
+    if !seen {
+        let _ = overlay.show();
+    }
+    let _ = app.emit_to("overlay", "heard", if seen { "" } else { text });
 }
 
 /// The overlay's monitor: its corner in screen pixels and its scale.
@@ -478,6 +493,7 @@ fn save_settings(app: AppHandle, state: State, settings: Settings, keys: BTreeMa
         || old.decider != settings.decider
         || old.stt != settings.stt
         || old.stt_language != settings.stt_language
+        || old.live_words != settings.live_words
         || keys.values().any(|v| !v.trim().is_empty());
     if model_changed || state.brain.lock().unwrap().is_none() {
         restart(app);

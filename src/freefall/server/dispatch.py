@@ -85,6 +85,11 @@ def crop_png(frame, a):
 READS_ITS_FRAME = frozenset({"inspect"})
 
 
+# A wheel turn presses nothing, and what is under it changes with the turn
+# before: a list was out of reach when two scrolls came in one plan.
+PRESSES_NOTHING = frozenset({"scroll"})
+
+
 def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
@@ -99,7 +104,7 @@ def stale(cmd, frame, latest, now):
         latest.meta.get("display"),
     ):
         return True
-    if frame.jpeg == latest.jpeg:
+    if cmd.verb in PRESSES_NOTHING or frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
@@ -181,8 +186,10 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
-        if verdict.force:
-            what += f" ({verdict.reason})"  # sends again: say so, the user is the check
+        # Credentials, a signature, a payment or a second send: say which, it
+        # asks even with confirmations off.
+        if verdict.force and verdict.reason != target:
+            what += f" ({verdict.reason})"
         approved = await s.request(
             key,
             "confirm.request",
@@ -323,6 +330,10 @@ class WireSink(Executor):
                 # The line took the gate's fast path: no click or keys at the
                 # element's centre if AX focus fails (ax_focus_failed).
                 item["ax_only"] = True
+        if cmd.args.get("confirmed"):
+            # The user said yes to this line: the client types into a
+            # password field only then.
+            item["confirmed"] = True
         decided = s.clock.now()
         await s.label("Working")
         if self.stopping():
@@ -422,6 +433,15 @@ DRIVE_RECOVERY_HINTS = {
     "type #N with the whole text again.",
     "bad_command: could not read the current field value": "click the field, then type.",
     "bad_command: point outside the frame": "that point is outside the screenshot.",
+    "bad_command: the text did not reach the field": "nothing was written. Click where the text goes, then type.",
+    "bad_command: the slider": "look at the value it has now. Set it with type #N and a number it takes, or drag it.",
+    "bad_command: a slider takes a number": "write only the number: type #N \"70\".",
+    "bad_command: this slider": "it goes only where the message says. Use a number in its range, or drag it.",
+    "bad_command: Background keeps no pointer": "in this mode hold and move do nothing. Write the whole movement in one "
+    "line: drag X1 Y1 X2 Y2.",
+    "bad_command: this drag follows the real mouse": "Background cannot make this drag, and nothing was moved. Do the "
+    "same with the app's own menu (right click the item), a button, a field or the keyboard. If there is no other "
+    "way, end with say telling the user, in their language, that this step needs Drive mode.",
     "bad_command: release Shift": "the user was holding a key. Nothing was typed: write the line again.",
     "off_target_window: another window came to the front while typing": "part of the text may be written. Look at "
     "what is on the screen now, deal with the new window, and type only what is missing.",
@@ -813,6 +833,9 @@ class SessionBrain(Brain):
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
+        # The gate names what a pixel click lands on from this table (a
+        # password field, a Pay button), as in a model turn.
+        self.table, self._table_for = table, frame.seq
         # Keys an earlier act holds down turn these lines into chords, as in a turn.
         self._planned_held = set(self.gate.held)
         with self.acting():
@@ -828,6 +851,7 @@ class SessionBrain(Brain):
                         # the batch may have opened a dialog.
                         newest = self.ring.newest() or frame
                         self.table = await self.elements.wait_for(newest.seq, frame.width, frame.height)
+                        self._table_for = newest.seq
                     t = self.clock.now()
                     await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                     last = self.timings[-1].extra

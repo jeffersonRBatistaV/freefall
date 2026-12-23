@@ -16,6 +16,18 @@ window.__TAURI__.event.listen("companion", (ev) => {
   hideTimer = setTimeout(() => c.classList.remove("on"), 6000);
 });
 
+// The newest words, when they are too many for the caption.
+const heard = document.getElementById("heard");
+let heardTimer;
+window.__TAURI__.event.listen("heard", (ev) => {
+  const text = ev.payload;
+  clearTimeout(heardTimer);
+  if (!text) { heard.classList.remove("on"); return; }
+  heard.textContent = text.length > 240 ? `…${text.slice(-240).replace(/^\S*\s/, "")}` : text;
+  heard.classList.add("on");
+  heardTimer = setTimeout(() => heard.classList.remove("on"), 5000);
+});
+
 // ---------- drawings ----------
 // {shape, points: [[x, y], ...] in CSS pixels, text, n, id, color, width, keep, straight}
 const ink = document.getElementById("ink");

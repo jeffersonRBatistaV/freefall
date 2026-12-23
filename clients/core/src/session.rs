@@ -106,6 +106,19 @@ fn another_freefall(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// A small button beside a much larger text field: its toolbar.
+fn is_tool_of(tool: &AxElement, field: &AxElement) -> bool {
+    const NEAR: i64 = 160;
+    const SMALL: i64 = 90;
+    let gap = (field.y - (tool.y + tool.h)).max(tool.y - (field.y + field.h));
+    matches!(tool.role.as_str(), "button" | "checkbox")
+        && (tool.w <= SMALL && tool.h <= SMALL && field.h >= tool.h * 3 / 2)
+        && gap <= NEAR
+        && (tool.x + tool.w >= field.x && tool.x <= field.x + field.w)
+}
+
+/// How far, in frame pixels, a control may have moved and still be the one listed.
+const MOVED: i64 = 80;
 /// Frames come up to four a second, and a plan names elements of the one it was
 /// made on: kept long enough for a slow model and the lines it wrote.
 const KEEP_FRAMES: usize = 120;
@@ -114,6 +127,49 @@ const KEEP_TABLES: usize = 120;
 type ElementKey = (String, Option<String>, Option<String>, Option<String>, Option<String>, u32);
 /// Then numbering starts again (a page with a clock names a new text a second).
 const MAX_NUMBERS: usize = 5000;
+
+/// A key name as the planner reads it: Return or Space, under any alias.
+fn submit_key(key: &str) -> Option<&'static str> {
+    match key {
+        "return" | "enter" | "ret" | "↩" => Some("return"),
+        "space" | "spacebar" => Some("space"),
+        _ => None,
+    }
+}
+
+/// Lines whose keys go into the focused field: typing, Return with any
+/// modifiers (Ctrl+Return can submit a form), Space with Shift at most
+/// (Ctrl+Space and Win+Space are shortcuts), pressed or held.
+fn into_focused_field(line: &Line) -> bool {
+    match line {
+        Line::Type { .. } => true,
+        Line::Press { keys } => {
+            keys.iter().any(|k| submit_key(k) == Some("return"))
+                || (keys.iter().any(|k| submit_key(k) == Some("space"))
+                    && keys.iter().all(|k| submit_key(k) == Some("space") || k == "shift"))
+        }
+        Line::Hold { key } => submit_key(key).is_some(),
+        _ => false,
+    }
+}
+
+/// Typed text that leaves the field (Tab, backtab, Escape or another control
+/// character but a line break) and then types or presses more.
+fn leaves_field_then_types(line: &Line) -> bool {
+    let (Line::Type { text } | Line::TypeElement { text, .. }) = line else {
+        return false;
+    };
+    let breaks = ['\n', '\r'];
+    match text
+        .char_indices()
+        .find(|(_, ch)| ch.is_control() && !breaks.contains(ch))
+    {
+        Some((i, ch)) => text[i + ch.len_utf8()..]
+            .chars()
+            .any(|c| breaks.contains(&c) || !c.is_control()),
+        None => false,
+    }
+}
 
 const POINTER_REFUSAL_HINT: &str =
     "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
@@ -177,6 +233,19 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// The last pixel click this client posted, with the frame it was in:
+    /// a password field under it has focus for the `type` after it.
+    clicked: Option<((i64, i64), Mapping)>,
+    /// The last element line acted on a password field (`focus #N`,
+    /// `press #N`, a confirmed `type #N`).
+    secure_focus: bool,
+    /// The field written in last, and whether the caret is known to be in it.
+    /// (A value set through accessibility leaves it where it was.)
+    editor: Option<(AxElement, bool)>,
+    /// The text written in it ended with a space.
+    spaced: bool,
+    /// The user said yes to the line that runs now.
+    confirmed: bool,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -238,6 +307,11 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            clicked: None,
+            secure_focus: false,
+            editor: None,
+            spaced: false,
+            confirmed: false,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -461,6 +535,14 @@ impl<T: Transport> Client<T> {
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
+        self.capture(2)
+    }
+
+    /// `again`: how often it may start over when the app's windows change
+    /// between the picture and the reading of its elements. A menu that opened
+    /// there was in the list and not in the picture, or off its edge and in
+    /// neither.
+    fn capture(&mut self, again: u32) -> Result<bool, String> {
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
         }
@@ -507,9 +589,17 @@ impl<T: Transport> Client<T> {
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
             return Ok(false);
         }
+        let size = [frame.width, frame.height];
+        let target = self.binding().or_else(|| self.front_target(&windows, bounds));
+        let tree = target.map(|t| (t, self.b.ax.tree(t, plan.region, size)));
+        if let Some(target) = target
+            && again > 0
+            && !windows.iter().filter(|w| w.owner == target).eq(self.b.capture.windows().iter().filter(|w| w.owner == target))
+        {
+            return self.capture(again - 1);
+        }
         self.seq += 1;
         let seq = self.seq;
-        let size = [frame.width, frame.height];
         self.t
             .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
         let private = plan.keep.is_some();
@@ -535,14 +625,20 @@ impl<T: Transport> Client<T> {
         while self.frames.len() > KEEP_FRAMES {
             self.frames.pop_front();
         }
-        if let Some(target) = self.binding().or_else(|| self.front_target(&windows, bounds)) {
-            self.send_table(target, seq, plan.region, size)?;
+        if let Some((target, tree)) = tree {
+            self.send_table(target, tree?, seq, plan.region, size)?;
         }
         Ok(true)
     }
 
-    fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
-        let tree = self.b.ax.tree(target, region, size)?;
+    fn send_table(
+        &mut self,
+        target: TargetBinding,
+        tree: Vec<privacy::AxNode>,
+        seq: u32,
+        region: [f64; 4],
+        size: [u32; 2],
+    ) -> Result<(), String> {
         self.secure.clear();
         secure_rects(&tree, &Mapping { region, frame: size }, &mut self.secure);
         let (mut elements, truncated) = privacy::element_table(&tree, target, size);
@@ -659,7 +755,7 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(_) | BrainEvent::Transcript(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -732,12 +828,53 @@ impl<T: Transport> Client<T> {
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        self.confirmed = c.confirmed == Some(true);
+        // Text that leaves the field with Tab and goes on lands in a field
+        // no check saw: it needs the yes wherever a password field is, or
+        // could be. A table or a form without one is filled unasked.
+        if self.cfg.mode != Mode::DryRun
+            && !self.confirmed
+            && leaves_field_then_types(&line)
+            && self.may_hold_secure()
+        {
+            return Err(privacy::SECURE_FIELD.into());
+        }
         if self.cfg.mode == Mode::Background
             && self.cfg.platform.as_deref() == Some("windows")
             && let Some(target) = target
-            && let Some(done) = self.replace_field(c, &line, target)
         {
-            return done;
+            let editor = self.editor.take();
+            if let Line::Type { text } | Line::TypeElement { text, .. } = &line {
+                self.spaced = text.ends_with(' ');
+            }
+            if let Some(done) = self.replace_field(c, &line, target) {
+                self.editor = self.field.clone().filter(|_| done.is_ok()).map(|f| (f, false));
+                return done;
+            }
+            match (&line, editor) {
+                (Line::Click { .. }, _) => self.editor = self.field.clone().map(|f| (f, true)),
+                (Line::TypeElement { n, .. }, _) => {
+                    let table = c.element.as_ref().and_then(|r| self.tables.iter().find(|(t, _, _)| *t == r.table));
+                    let field = table.and_then(|(_, t, _)| t.iter().find(|e| e.n == Some(*n) && e.role == "field")).cloned();
+                    let done = self.run_element(c, &line);
+                    self.editor = field.filter(|_| done.is_ok()).map(|f| (f, false));
+                    return done;
+                }
+                (Line::PressElement { n }, Some((field, there))) => {
+                    if let Some(done) = self.press_tool(c, *n, &field, there, target) {
+                        if done.is_ok() {
+                            self.editor = Some((field, true));
+                        }
+                        return done;
+                    }
+                }
+                (Line::Type { text }, Some((field, true))) => {
+                    self.editor = Some((field.clone(), true));
+                    return self.type_on(target, &field, text);
+                }
+                (Line::Press { .. } | Line::Wait { .. }, editor) => self.editor = editor,
+                _ => {}
+            }
         }
         if line.is_element() {
             return self.run_element(c, &line);
@@ -765,26 +902,102 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        match self.b.input.post(&events, self.cfg.mode, target) {
-            Ok(via) => Ok(json!({ "via": via })),
+        // Fail closed: typing into a password field needs the user's yes on
+        // this very line, whatever the brain could name. Nothing is typed;
+        // the brain asks and sends the line again with `confirmed`.
+        // Return submits the field and Space presses what has focus, so they
+        // need the yes too.
+        if into_focused_field(&line) {
+            self.check_secure()?;
+        }
+        let via = self.post(&c.cmd_id, &events, target)?;
+        match line {
+            Line::Click { x, y, .. } | Line::Double { x, y } => {
+                self.clicked = Some(((x, y), mapping));
+                self.secure_focus = false;
+            }
+            _ => {}
+        }
+        Ok(json!({ "via": via }))
+    }
+
+    fn post(
+        &mut self,
+        cmd_id: &str,
+        events: &[plan::PlannedEvent],
+        target: Option<TargetBinding>,
+    ) -> Result<&'static str, String> {
+        self.b.input.post(events, self.cfg.mode, target).inspect_err(|e| {
+            // Part of the events may have gone out: let go of anything
+            // the agent still holds before reporting the failure.
+            let released = self.release_input();
+            if !released.is_empty() {
+                self.log.push(format!("released after a failed post: {released:?}"));
+            }
+            if self.cfg.platform.as_deref() == Some("windows")
+                && self.cfg.mode == Mode::Background
+                && e == "off_target_window"
+                && let Some(hint) = refusal_hint(events)
+            {
+                self.refusals.push(InputRefusal {
+                    cmd_id: cmd_id.to_string(),
+                    hint,
+                });
+            }
+        })
+    }
+
+    /// Every way of typing goes through here before its keys go out.
+    fn check_secure(&mut self) -> Result<(), String> {
+        if !self.confirmed && self.types_into_secure() {
+            return Err(privacy::SECURE_FIELD.into());
+        }
+        Ok(())
+    }
+
+    /// Whether the bound target shows a password field anywhere. Fails closed:
+    /// also when its tree cannot be read, or is too long to be read whole.
+    fn may_hold_secure(&mut self) -> bool {
+        const LONG: usize = 2500;
+        fn count(nodes: &[privacy::AxNode]) -> usize {
+            nodes.iter().map(|n| 1 + count(&n.children)).sum()
+        }
+        let (Some(target), Some((_, m))) = (self.binding(), self.frames.back().copied()) else {
+            return true;
+        };
+        self.b
+            .ax
+            .tree(target, m.region, m.frame)
+            .map_or(true, |t| privacy::has_secure(&t, target) || count(&t) >= LONG)
+    }
+
+    /// Whether keys would land in a password field of the bound target: the
+    /// last element line focused one, it has keyboard focus, or the last
+    /// click landed in one. Reads roles, frames and focus only (no value).
+    /// Fails closed: a read that fails (a timeout, a dead bus) or no frame
+    /// to read it for counts as a password field. Without a target nothing
+    /// is read (no other app's tree): Background needs a target, and this
+    /// client refuses Drive, so it counts as one too.
+    fn types_into_secure(&mut self) -> bool {
+        if self.secure_focus {
+            return true;
+        }
+        let Some(target) = self.binding() else {
+            return true;
+        };
+        let (clicked, m) = match self.clicked {
+            Some((p, m)) => (Some(p), m),
+            None => match self.frames.back() {
+                Some((_, m)) => (None, *m),
+                None => return true,
+            },
+        };
+        match self.b.ax.tree(target, m.region, m.frame) {
+            Ok(tree) => privacy::types_into_secure(&tree, target, clicked),
             Err(e) => {
-                // Part of the events may have gone out: let go of anything
-                // the agent still holds before reporting the failure.
-                let released = self.release_input();
-                if !released.is_empty() {
-                    self.log.push(format!("released after a failed post: {released:?}"));
-                }
-                if self.cfg.platform.as_deref() == Some("windows")
-                    && self.cfg.mode == Mode::Background
-                    && e == "off_target_window"
-                    && let Some(hint) = refusal_hint(&events)
-                {
-                    self.refusals.push(InputRefusal {
-                        cmd_id: c.cmd_id.clone(),
-                        hint,
-                    });
-                }
-                Err(e)
+                self.log
+                    .push(format!("focus read failed, counted as a password field: {e}"));
+                true
             }
         }
     }
@@ -1016,6 +1229,7 @@ impl<T: Transport> Client<T> {
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let before = self.find_field(target, field)?.value;
         let line = Line::Type { text: text.to_string() };
+        self.check_secure()?;
         let via = self.b.input.post(&plan::plan(&line, &m)?, self.cfg.mode, Some(target))?;
         for ms in [80, 150, 300] {
             std::thread::sleep(Duration::from_millis(ms));
@@ -1044,6 +1258,64 @@ impl<T: Transport> Client<T> {
             let next = self.numbers.len() as u32 + 1;
             e.n = Some(*self.numbers.entry(key).or_insert(next));
         }
+    }
+
+    /// A small button at an editor (bold, a list) pressed right after writing
+    /// in it: with a click, as a person does. Pressed through accessibility it
+    /// takes the focus, and the text that follows is lost. None: not such a
+    /// button, it is pressed as any other.
+    fn press_tool(
+        &mut self,
+        c: &WireCommand,
+        n: u32,
+        field: &AxElement,
+        there: bool,
+        target: TargetBinding,
+    ) -> Option<Result<Value, String>> {
+        let r = c.element.as_ref()?;
+        let (_, table, _) = self.tables.iter().find(|(t, _, _)| *t == r.table)?;
+        let tool = table.iter().find(|e| e.n == Some(n)).filter(|_| r.n == n)?.clone();
+        let m = self.frames.back().map(|(_, m)| *m)?;
+        let field = self.find_field(target, field).ok()?;
+        if !is_tool_of(&tool, &field) {
+            return None;
+        }
+        let tool = self.find_field(target, &tool).ok().filter(|t| t.enabled != Some(false) && is_tool_of(t, &field))?;
+        if !there {
+            self.b.ax.caret_to_end(target, &field).ok()?;
+            // A web editor drops a space set at the end of its text.
+            let kept = field.value.as_deref().is_none_or(|v| v.is_empty() || v.ends_with(char::is_whitespace));
+            if self.spaced && !kept {
+                let space = plan::plan(&Line::Type { text: " ".into() }, &m).ok()?;
+                if let Err(e) = self.check_secure().and_then(|()| self.b.input.post(&space, self.cfg.mode, Some(target))) {
+                    return Some(Err(e));
+                }
+            }
+        }
+        Some(self.click_middle(target, &tool, &m))
+    }
+
+    /// Text where the caret is, in the field written in last. Checked: said to
+    /// be typed only when the field shows it, or is gone.
+    fn type_on(&mut self, target: TargetBinding, field: &AxElement, text: &str) -> Result<Value, String> {
+        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let before = self.find_field(target, field).map(|f| f.value);
+        self.check_secure()?;
+        let events = plan::plan(&Line::Type { text: text.into() }, &m)?;
+        let via = self.b.input.post(&events, self.cfg.mode, Some(target))?;
+        // A space at the end, or text past what the table holds, does not show.
+        let long = matches!(&before, Ok(Some(v)) if v.chars().count() >= 200);
+        if text.trim().is_empty() || long {
+            return Ok(json!({ "via": via }));
+        }
+        for ms in [60, 100, 200, 400, 600] {
+            std::thread::sleep(Duration::from_millis(ms));
+            let now = self.find_field(target, field).map(|f| f.value);
+            if now.is_err() || before.is_err() || now != before {
+                return Ok(json!({ "via": via }));
+            }
+        }
+        Err("bad_command: the text did not reach the field: click where it goes, then type".into())
     }
 
     /// The same field now; an error message above it may have moved it.
@@ -1096,6 +1368,7 @@ impl<T: Transport> Client<T> {
         if !text.is_empty() {
             events.extend(plan::plan(&Line::Type { text: text.into() }, &m)?);
         }
+        self.check_secure()?;
         self.b.input.post(&events, self.cfg.mode, Some(target))?;
         if text.contains(['\n', '\t']) {
             return Ok(done);
@@ -1113,8 +1386,11 @@ impl<T: Transport> Client<T> {
 
     /// Background: a click posted at the middle of an element.
     fn click_middle(&mut self, target: TargetBinding, e: &AxElement, m: &Mapping) -> Result<Value, String> {
-        let line = Line::Click { x: e.x + e.w / 2, y: e.y + e.h / 2, button: lines::Button::Left, count: 1 };
+        let (x, y) = (e.x + e.w / 2, e.y + e.h / 2);
+        let line = Line::Click { x, y, button: lines::Button::Left, count: 1 };
         let via = self.b.input.post(&plan::plan(&line, m)?, self.cfg.mode, Some(target))?;
+        self.clicked = Some(((x, y), *m));
+        self.secure_focus = false;
         Ok(json!({ "via": via, "element": { "role": e.role, "title": e.title, "label": e.label } }))
     }
 
@@ -1162,6 +1438,7 @@ impl<T: Transport> Client<T> {
             _ => Some((Line::Type { text: text.trim().into() }, 1)),
         };
         if let Some((line, times)) = line {
+            self.check_secure()?;
             let events = plan::plan(&line, &m)?;
             for _ in 0..times {
                 self.b.input.post(&events, self.cfg.mode, Some(target))?;
@@ -1217,8 +1494,9 @@ impl<T: Transport> Client<T> {
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
         let (now, _) = privacy::element_table(&tree, target, m.frame);
-        let same = |e: &AxElement| {
+        let alike = |e: &AxElement| {
             e.role == el.role
+                && e.dialog == el.dialog
                 && (
                     e.title.as_ref(),
                     e.label.as_ref(),
@@ -1230,12 +1508,28 @@ impl<T: Transport> Client<T> {
                     el.placeholder.as_ref(),
                     el.id.as_ref(),
                 )
+        };
+        let same = |e: &AxElement| {
+            alike(e)
                 && (e.x - el.x).abs() <= 1
                 && (e.y - el.y).abs() <= 1
                 && (e.w - el.w).abs() <= 1
                 && (e.h - el.h).abs() <= 1
         };
-        let current = now.into_iter().find(same).ok_or("stale_target")?;
+        // Pushed along by what is next to it (a calendar's "next" beside the
+        // month's name): the only one of its name, then and now, as big as
+        // before, in the same dialog and near where it was.
+        let moved = |e: &AxElement| {
+            let named = [&el.title, &el.label, &el.placeholder].iter().any(|t| t.is_some());
+            named
+                && alike(e)
+                && ((e.w - el.w).abs() <= 1 && (e.h - el.h).abs() <= 1)
+                && ((e.x - el.x).abs() <= MOVED && (e.y - el.y).abs() <= MOVED)
+                && table.iter().filter(|t| alike(t)).count() == 1
+                && now.iter().filter(|t| alike(t)).count() == 1
+        };
+        let current = now.iter().find(|e| same(e)).or_else(|| now.iter().find(|e| moved(e)));
+        let current = current.cloned().ok_or("stale_target")?;
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
@@ -1249,6 +1543,14 @@ impl<T: Transport> Client<T> {
         // action (or Press on a text field, which focuses) is refused
         // recoverably so the planner can use coordinates or ask for Drive.
         // Dry-run above already planned it without posting anything.
+        // A password row: every element line on it would focus it (`type #N`
+        // focuses it before the keys), so in Background it is refused here,
+        // before the `secure_field` check, whether or not the line carries the
+        // yes: the user is never asked for a line that cannot run.
+        let secure_row = current.role == privacy::SECURE_ROLE;
+        if self.cfg.mode == Mode::Background && secure_row {
+            return Err(privacy::SECURE_BACKGROUND_FOCUS.into());
+        }
         if self.cfg.mode == Mode::Background
             && (matches!(action, AxAction::Focus)
                 || (matches!(action, AxAction::Press)
@@ -1274,7 +1576,27 @@ impl<T: Transport> Client<T> {
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
-        let via = match self.b.ax.act(target, &current, &action) {
+        // Focus moves to this element (or stays where it was if acting fails).
+        self.clicked = None;
+        let secure = current.role == privacy::SECURE_ROLE;
+        if secure && let AxAction::Insert(text) = &action {
+            // Never typed into without the user's yes on this line. With it:
+            // AX focus, then the keys (a password field's value is never read
+            // or set through accessibility).
+            if c.confirmed != Some(true) {
+                return Err(privacy::SECURE_FIELD.into());
+            }
+            self.b.ax.act(target, &current, &AxAction::Focus)?;
+            self.secure_focus = true;
+            let events = plan::plan(&Line::Type { text: text.clone() }, &m)?;
+            let via = self.post(&c.cmd_id, &events, Some(target))?;
+            return Ok(json!({ "via": via, "element": read_back }));
+        }
+        let acted = self.b.ax.act(target, &current, &action);
+        if acted.is_ok() {
+            self.secure_focus = secure;
+        }
+        let via = match acted {
             Err(e)
                 if e == "bad_command: element has no press action"
                     && self.cfg.mode == Mode::Background

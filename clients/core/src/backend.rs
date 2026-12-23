@@ -52,6 +52,10 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// The caret behind the last character of a text field.
+    fn caret_to_end(&mut self, _target: TargetBinding, _field: &AxElement) -> Result<(), String> {
+        Err("bad_command: no caret here".into())
+    }
 }
 
 /// An `Accessibility::act` answer: this field takes text from the keyboard only.

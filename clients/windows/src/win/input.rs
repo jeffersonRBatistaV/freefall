@@ -7,6 +7,7 @@
 //! and released (`keys::drive`, `Input::release_all`).
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::Input;
@@ -17,6 +18,7 @@ use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemPr
 use windows::Win32::Foundation::{ERROR_INVALID_WINDOW_HANDLE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::WindowsProgramming::{SYSTEM_PROCESS_INFORMATION, SYSTEM_THREAD_INFORMATION};
 use windows::Win32::UI::Accessibility::{
@@ -24,10 +26,11 @@ use windows::Win32::UI::Accessibility::{
     UIA_IsScrollPatternAvailablePropertyId, UIA_ScrollPatternId, UIA_ScrollPatternNoScroll,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
+    IsWindowEnabled, GetAsyncKeyState, GetKeyboardState, SetKeyboardState, VK_LBUTTON, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GWL_STYLE, GetWindowLongW, WS_CAPTION, WS_EX_NOACTIVATE,
     CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GA_ROOT, GUITHREADINFO, GetAncestor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
     PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
@@ -35,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::{monitor, probe};
 use crate::background::{self, Msg};
 use crate::keys::{self, EXTRA_INFO, Record};
-use crate::winlist;
+use crate::winlist::{self, KeyWindow};
 
 /// Holds what the agent holds down in drive mode, so the modifier guard
 /// skips it and `release_all` lets go of it.
@@ -50,6 +53,9 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("input: {what}: {e}")
 }
 
+/// The top-level window the last posted click went to.
+static CLICKED: AtomicIsize = AtomicIsize::new(0);
+
 /// The window is the bound instance's (same pid, same start time).
 fn owned_by(h: HWND, target: TargetBinding) -> bool {
     !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
@@ -57,13 +63,27 @@ fn owned_by(h: HWND, target: TargetBinding) -> bool {
 
 /// The target's control that takes keys: the thread's focus window; when
 /// that is null (the app is in the background, so Windows reports no
-/// focus), the caret's window, then the thread's active window, then the
-/// topmost window. Each candidate must belong to the target.
-fn focus_window(target: TargetBinding) -> Result<HWND, String> {
+/// focus), the caret's window, then the thread's active window, then
+/// `winlist::key_window`. Each candidate must belong to the target.
+pub(super) fn focus_window(target: TargetBinding) -> Result<HWND, String> {
     let windows = probe::windows();
-    let top = winlist::paint_order(&windows, target)
-        .last()
-        .map(|(h, _)| probe::hwnd(*h))
+    let order: Vec<KeyWindow> = winlist::paint_order(&windows, target)
+        .into_iter()
+        .map(|(handle, _)| {
+            let h = probe::hwnd(handle);
+            // SAFETY: plain queries; a window gone meanwhile answers 0.
+            let (style, ex, enabled) =
+                unsafe { (GetWindowLongW(h, GWL_STYLE), GetWindowLongW(h, GWL_EXSTYLE), IsWindowEnabled(h)) };
+            KeyWindow {
+                handle,
+                enabled: enabled.as_bool(),
+                titled: style as u32 & WS_CAPTION.0 == WS_CAPTION.0,
+                passive: ex as u32 & WS_EX_NOACTIVATE.0 != 0,
+            }
+        })
+        .collect();
+    let top = winlist::key_window(&order, CLICKED.load(Ordering::Relaxed))
+        .map(probe::hwnd)
         .ok_or("off_target_window")?;
     // A Store app's input thread is its CoreWindow's, not the frame host's.
     let top = probe::hwnd(probe::owner_of(top).1);
@@ -248,11 +268,74 @@ const TAKEN_WITHIN: Duration = Duration::from_millis(1500);
 const AFTER_KEY: Duration = Duration::from_millis(100);
 thread_local! {
     static LAST_KEY: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Text was posted and no key since.
+    static TEXT_BEFORE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The target's thread takes the left button as down, as it is for the app
+/// that got the messages. Without it, a drag the app gives to Windows ends at
+/// once, and drops what it carries where the user's pointer is.
+struct ButtonDown {
+    ours: u32,
+    theirs: u32,
+}
+
+impl ButtonDown {
+    fn on(h: HWND) -> Option<ButtonDown> {
+        // SAFETY: plain calls on live threads; undone in `drop`.
+        unsafe {
+            let (ours, theirs) = (GetCurrentThreadId(), GetWindowThreadProcessId(h, None));
+            if !AttachThreadInput(ours, theirs, true).as_bool() {
+                return None;
+            }
+            let on = ButtonDown { ours, theirs };
+            on.set(0x80).then_some(on)
+        }
+    }
+
+    fn set(&self, state: u8) -> bool {
+        let mut keys = [0u8; 256];
+        // SAFETY: a buffer of the size the calls ask for.
+        unsafe {
+            if GetKeyboardState(&mut keys).is_err() {
+                return false;
+            }
+            keys[VK_LBUTTON.0 as usize] = state;
+            SetKeyboardState(&keys).is_ok()
+        }
+    }
+}
+
+impl Drop for ButtonDown {
+    fn drop(&mut self) {
+        self.set(0);
+        // SAFETY: undoes the attachment made in `on`.
+        let _ = unsafe { AttachThreadInput(self.ours, self.theirs, false) };
+    }
+}
+
+/// A drag from one place to another that the app gave to Windows (a card on a
+/// board, a file) follows the real mouse, not the messages: it would end where
+/// the user's pointer is, even in another app. It is called off, and the
+/// planner told.
+fn end_system_drag(h: HWND, at: isize) -> Result<(), String> {
+    let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    // SAFETY: plain queries on a live window's thread; the structure says its size.
+    let held = unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(h, None), &mut gui) }.is_ok();
+    let class = probe::class_name(gui.hwndCapture);
+    if !held || class != "CLIPBRDWNDCLASS" {
+        return Ok(());
+    }
+    let _ = post(gui.hwndCapture, background::WM_KEYDOWN, 0x1B, 1);
+    let _ = post(h, background::WM_LBUTTONUP, 0, at);
+    Err("bad_command: this drag follows the real mouse, which Background does not use".into())
 }
 
 fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
     let mut focus: Option<HWND> = None;
+    let mut pressed = None;
+    let mut button: Option<ButtonDown> = None;
     for m in msgs {
         if matches!(m, Msg::Char { .. }) && let Some(at) = LAST_KEY.get() {
             // An app that gets a key looks in its queue for the character that
@@ -269,6 +352,15 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
             taken(h);
             focus = None; // the key or click may have moved it (Tab in a dialog)
         }
+        if matches!(m, Msg::Key { .. }) && TEXT_BEFORE.replace(false) {
+            // A Return that comes while the app is still busy with the text
+            // before it is lost (LibreOffice, reading a dictionary at the
+            // first word: two lines of a list became one).
+            taken(match focus {
+                Some(h) => h,
+                None => *focus.insert(focus_window(target)?),
+            });
+        }
         if matches!(m, Msg::Key { .. } | Msg::Mouse { .. }) {
             LAST_KEY.set(Some(Instant::now()));
         }
@@ -283,8 +375,14 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 // SAFETY: valid window and out pointer.
                 unsafe {
                     let _ = ScreenToClient(h, &mut client);
+                    CLICKED.store(GetAncestor(h, GA_ROOT).0 as isize, Ordering::Relaxed);
                 }
-                post(h, msg, wparam, background::point_lparam(client.x, client.y))?;
+                let at = background::point_lparam(client.x, client.y);
+                if msg == background::WM_MOUSEMOVE && button.is_none() {
+                    button = Some(ButtonDown::on(h).ok_or("bad_command: this drag follows the real mouse, which Background does not use")?);
+                }
+                post(h, msg, wparam, at)?;
+                pressed = (wparam != 0).then_some((h, at));
             }
             Msg::Wheel { msg, x, y, delta } => {
                 let screen = POINT {
@@ -297,12 +395,10 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 if !owned_by(seen, target) && scroll_behind(h, screen, msg == background::WM_MOUSEWHEEL, delta) {
                     continue;
                 }
-                post(
-                    h,
-                    msg,
-                    ((delta as u16) as usize) << 16,
-                    background::point_lparam(screen.x, screen.y),
-                )?;
+                for part in keys::notches(delta.into()) {
+                    let at = background::point_lparam(screen.x, screen.y);
+                    post(h, msg, ((part as i16 as u16) as usize) << 16, at)?;
+                }
             }
             Msg::Key { msg, vk } => {
                 let h = match focus {
@@ -320,8 +416,14 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     None => *focus.insert(focus_window(target)?),
                 };
                 post(h, background::WM_CHAR, unit as usize, 1)?;
+                TEXT_BEFORE.set(true);
             }
-            Msg::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
+            Msg::Sleep { ms } => {
+                std::thread::sleep(Duration::from_millis(ms));
+                if let Some((h, at)) = pressed {
+                    end_system_drag(h, at)?;
+                }
+            }
         }
     }
     Ok("pid-events")

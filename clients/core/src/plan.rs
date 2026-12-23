@@ -195,6 +195,22 @@ pub fn scroll_lines(pixels: i64) -> i64 {
     if lines == 0 { -pixels.signum() } else { -lines }
 }
 
+/// A drag as a hand makes it. Pressed, moved and let go at once, an app that
+/// starts a drag of its own (a card on a board, a file) had not started it yet
+/// when the button was up again.
+fn drag((x1, y1): (f64, f64), (x2, y2): (f64, f64)) -> Vec<PlannedEvent> {
+    use PlannedEvent::*;
+    const STEPS: u32 = 12;
+    let button = Button::Left;
+    let mut out = vec![MouseMove { x: x1, y: y1 }, MouseDown { button }, Sleep { ms: 60 }];
+    for i in 1..STEPS {
+        let part = f64::from(i) / f64::from(STEPS);
+        out.extend([MouseMove { x: x1 + (x2 - x1) * part, y: y1 + (y2 - y1) * part }, Sleep { ms: 15 }]);
+    }
+    out.extend([MouseMove { x: x2, y: y2 }, Sleep { ms: 150 }, MouseUp { button }]);
+    out
+}
+
 /// Events for a pixel line. Element lines go through accessibility instead.
 pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     use PlannedEvent::*;
@@ -204,12 +220,7 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
         Line::Move { x, y } => vec![at(*x, *y)?],
         Line::Click { x, y, button, count } => std::iter::once(at(*x, *y)?).chain(click(*button, *count)).collect(),
         Line::Double { x, y } => std::iter::once(at(*x, *y)?).chain(click(Button::Left, 2)).collect(),
-        Line::Drag { x1, y1, x2, y2 } => vec![
-            at(*x1, *y1)?,
-            MouseDown { button: Button::Left },
-            at(*x2, *y2)?,
-            MouseUp { button: Button::Left },
-        ],
+        Line::Drag { x1, y1, x2, y2 } => drag(map.to_global(*x1, *y1)?, map.to_global(*x2, *y2)?),
         Line::Scroll { x, y, dx, dy } => vec![
             at(*x, *y)?,
             Scroll {

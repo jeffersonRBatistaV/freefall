@@ -17,8 +17,10 @@ import pytest
 from freefall.commands import Command, element_dialog, parse_line
 from freefall.elements import parse_table
 from freefall.safety.gate import SafetyGate
+from freefall.server.dispatch import SessionBrain, WireGate
 from freefall.tasks.routines import Step
 
+import test_gate_bypasses
 from test_gate_bypasses import run
 
 FIXTURE = Path(__file__).resolve().parents[1] / "clients/core/fixtures/dialog_elements.json"
@@ -45,29 +47,29 @@ def command(line, t=None) -> Command:
 
 def test_the_rust_table_carries_the_dialog_text():
     t = table()
-    assert element_dialog(t.elements[2]) == DIALOG
-    assert element_dialog(t.elements[1]) == ""
+    assert element_dialog(t.elements[1]) == DIALOG
+    assert element_dialog(t.elements[4]) == ""
 
 
 def test_the_floor_fires_for_ok_in_a_rust_client_dialog():
-    assert SafetyGate.floor(command("press #2")) == f'target is button "OK" in dialog "{DIALOG}"'
-    assert SafetyGate.floor(command("press #3")) == "", "Cancel backs out"
+    assert SafetyGate.floor(command("press #1")) == f'target is button "OK" in dialog "{DIALOG}"'
+    assert SafetyGate.floor(command("press #2")) == "", "Cancel backs out"
     # The same OK without the field (the clients before this change): no floor.
     bare = [{k: v for k, v in e.items() if k != "dialog"} for e in elements()]
-    assert SafetyGate.floor(command("press #2", table(bare))) == ""
+    assert SafetyGate.floor(command("press #1", table(bare))) == ""
 
 
 @pytest.mark.parametrize("platform", ["windows", "linux"])
 def test_ok_in_a_delete_dialog_asks_on_windows_and_linux(monkeypatch, platform):
-    ran, asked = run(monkeypatch, elements(), 'press #2\ndone "deleted"\n', platform=platform)
-    assert asked == [f'press #2 (button "OK" in dialog "{DIALOG}")']
-    assert "press #2" not in ran
+    ran, asked = run(monkeypatch, elements(), 'press #1\ndone "deleted"\n', platform=platform)
+    assert asked == [f'press #1 (button "OK" in dialog "{DIALOG}")']
+    assert "press #1" not in ran
 
 
 @pytest.mark.parametrize("platform", ["windows", "linux"])
 def test_cancel_in_a_delete_dialog_runs_on_windows_and_linux(monkeypatch, platform):
-    ran, asked = run(monkeypatch, elements(), 'press #3\ndone "kept"\n', platform=platform)
-    assert asked == [] and "press #3" in ran
+    ran, asked = run(monkeypatch, elements(), 'press #2\ndone "kept"\n', platform=platform)
+    assert asked == [] and "press #2" in ran
 
 
 def test_routine_replay_skips_a_rust_client_element_in_a_dialog():
@@ -75,4 +77,23 @@ def test_routine_replay_skips_a_rust_client_element_in_a_dialog():
     assert step.resolve(table(), "delete the report") is None
     bare = [{k: v for k, v in e.items() if k != "dialog"} for e in elements()]
     resolved = step.resolve(table(bare), "delete the report")
-    assert resolved is not None and resolved.raw == "press #2"
+    assert resolved is not None and resolved.raw == "press #1"
+
+
+@pytest.mark.parametrize("app, cut, blind", [("soffice.bin", True, ""), ("shop", False, ""), ("shop", True, "unknown")])
+def test_an_office_program_with_more_controls_than_the_table_holds_is_not_blind(monkeypatch, app, cut, blind):
+    """A list typed on a slide asked even with confirmations off, as the
+    program shows over 150 controls; with nobody there the task stopped."""
+    seen, assess, make = [], WireGate.assess, test_gate_bypasses.payload
+
+    async def spy(self, cmd, *a, **kw):
+        if cmd.verb == "type":
+            seen.append(kw.get("blind", ""))
+        return await assess(self, cmd, *a, **kw)
+
+    monkeypatch.setattr(WireGate, "assess", spy)
+    monkeypatch.setattr(test_gate_bypasses, "payload", lambda *els: {**make(*els), "truncated": cut})
+    monkeypatch.setattr(SessionBrain, "notes_app", lambda self: app)
+    plain = [dict(n=1, role="button", title="Slide", x=2, y=2, w=30, h=8)]
+    run(monkeypatch, plain, 'type "one\\ntwo"\ndone "x"\n', platform="windows")
+    assert seen and all(blind in b and bool(b) == bool(blind) for b in seen), seen

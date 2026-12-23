@@ -165,6 +165,16 @@ function newTask(text) {
   steps = feed(el("ol", { class: "steps" }));
   thinking = null;
 }
+// What the user is saying, as understood so far.
+let hearing = null;
+function heard(text, last) {
+  hearing ??= feed(el("div", { class: "request hearing" }));
+  hearing.textContent = last ? text : `${text}…`;
+  hearing.scrollIntoView({ block: "end" });
+  if (last) { sending?.remove(); hearing.classList.remove("hearing"); hearing = null; saveFeed(); }
+}
+let sending = null; // the Transcribing line, until the words are known
+function notHeard() { sending?.remove(); hearing?.remove(); hearing = null; }
 function label(text) { return feed(el("div", { class: "label" }, text)); }
 let thinking = null; // the Thinking line, removed when the first step shows
 
@@ -224,6 +234,9 @@ function handleAgent(e) {
       // A whole file takes the model a while, and is no step of the client's.
       if (e.label.startsWith("Writing ")) label(t("writing", { name: e.label.slice(8) }));
       break;
+    case "heard":
+      heard(e.text, e.last);
+      break;
     case "say":
       feed(el("div", { class: "reply" }, e.text));
       speak(e.text);
@@ -262,9 +275,11 @@ function handleAgent(e) {
       saveHistory(e);
       break;
     case "error":
+      notHeard();
       feed(el("div", { class: "error" }, e.message));
       break;
     case "stopped":
+      notHeard();
       label(t("stopped"));
       steps = null;
       break;
@@ -306,7 +321,7 @@ function loadChats() {
 function saveFeed() {
   if (!chatId) return;
   const copy = $("feed").cloneNode(true);
-  for (const n of copy.querySelectorAll(".ask, .empty")) n.remove();
+  for (const n of copy.querySelectorAll(".ask, .empty, .hearing, .sending")) n.remove();
   try { localStorage.setItem("chat:" + chatId, copy.innerHTML); } catch { /* full: keep going */ }
 }
 function renderChatPick() {
@@ -396,8 +411,12 @@ function talkState(state) {
   }
   talking = state === "listening";
   $("talk").classList.toggle("listening", talking);
-  if (state === "listening") { $("empty")?.remove(); label(t("listening")); steps = feed(el("ol", { class: "steps" })); stepItems = {}; }
-  if (state === "sent") { label(t("talkSent")); waitForAnswer(); }
+  if (state === "listening") {
+    hearing?.remove();
+    hearing = feed(el("div", { class: "request hearing" }, t("listening")));
+    steps = feed(el("ol", { class: "steps" })); stepItems = {};
+  }
+  if (state === "sent") { sending?.remove(); sending = label(t("talkSent")); sending.classList.add("sending"); waitForAnswer(); }
 }
 
 // ---------- clone an app ----------
@@ -782,6 +801,7 @@ function renderSettings() {
   const stt = modelPicker("stt", s.stt, { onChange: changed });
   const lang = textInput(s.stt_language, { maxlength: 5 });
   const shortcut = textInput(s.shortcut);
+  const wordsBox = el("input", { type: "checkbox", checked: s.live_words });
   const speakBox = el("input", { type: "checkbox", checked: s.speak_replies });
   const companionBox = el("input", { type: "checkbox", checked: s.companion });
   const privateBox = el("input", { type: "checkbox", checked: s.private_only });
@@ -834,6 +854,7 @@ function renderSettings() {
     el("h2", {}, t("voiceSection")),
     field(t("language"), lang, t("languageHelp")),
     field(t("shortcut"), shortcut, t("shortcutHelp")),
+    el("label", { class: "check" }, wordsBox, el("span", {}, t("liveWords"), el("small", {}, t("liveWordsHelp")))),
     el("label", { class: "check" }, speakBox, el("span", {}, t("speak"), el("small", {}, t("speakHelp")))),
     el("label", { class: "check" }, companionBox, el("span", {}, t("companion"), el("small", {}, t("companionHelp")))),
     el("h2", {}, t("privacySection")),
@@ -850,7 +871,7 @@ function renderSettings() {
       el("button", { class: "btn primary", type: "button", onclick: async () => {
         if (!provider.value()) { notice(t("pickPlanner")); return; }
         const settings = { ...s, provider: provider.value(), decider: decider.value(), stt: stt.value(),
-          stt_language: lang.value.trim(), shortcut: shortcut.value.trim(), speak_replies: speakBox.checked,
+          stt_language: lang.value.trim(), shortcut: shortcut.value.trim(), live_words: wordsBox.checked, speak_replies: speakBox.checked,
           companion: companionBox.checked, private_only: privateBox.checked, share_for_tools: toolsBox.checked, ask_before_risky: askBox.checked, remember: rememberBox.checked, drive_allowed: driveAllowed, language: uiLang.value };
         if (!settings.drive_allowed && settings.mode === "drive") settings.mode = "dry-run";
         await call("save_settings", { settings, keys: collectKeys(keysBox) });
