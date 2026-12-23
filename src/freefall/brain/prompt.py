@@ -120,7 +120,15 @@ answer "text"             (a written answer card: full detail, \n for new lines)
 _DRAWS = re.compile(
     r"dibuj|pint|traz|boceto|garabat|diagrama|firm|señal|marca|flecha|c[ií]rcul|rode|encierr|pizarr|lienzo|paint|"
     r"canva|figma|excalidraw|whiteboard|draw|sketch|doodle|diagram|sign|mark|arrow|circle|outline|highlight|point|"
-    r"show|muestr|ens[eé]ñ|dise[ñn]|shape|curve|curva|l[ií]nea|line\b",
+    r"dessin|desenh|disegn|zeichn|show|muestr|ens[eé]ñ|dise[ñn]|shape|curve|curva|l[ií]nea|line\b",
+    re.I,
+)
+
+
+# Words of the two languages the list above knows, for when none is set.
+_KNOWN = re.compile(
+    r"\b(?:el|la|los|las|un|una|de|del|en|mi|mis|que|por|para|con|al|abre|pon|ponme|busca|haz|the|an|my|to|in|on|of|"
+    r"and|for|with|open|play|find|search|go)\b",
     re.I,
 )
 
@@ -128,7 +136,8 @@ _DRAWS = re.compile(
 def may_draw(task: str, language: str) -> bool:
     """Whether the task may need the drawing sections. In a language this
     list does not know, always."""
-    return language not in ("en", "es") or bool(_DRAWS.search(task))
+    known = language in ("en", "es") or not language and _KNOWN.search(task)
+    return not known or bool(_DRAWS.search(task))
 
 
 _PROMPTS = {

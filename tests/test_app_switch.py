@@ -20,6 +20,7 @@ def test_the_picture_from_before_the_switch_is_not_used():
         ring.push(frame(1, 1.0))
         me = SimpleNamespace(
             _switched=(2.0, 2.0),
+            _loading=None,
             _last_dispatch_t=None,
             cfg=SimpleNamespace(dry_run=False),
             ring=ring,

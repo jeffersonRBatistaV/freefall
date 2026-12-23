@@ -134,6 +134,8 @@ RETARGET_POLL_S = 0.05
 # cannot change and more turns only repeat the refusal.
 HELD_BACK = " (not run: it already ran last turn and took effect)"
 SCREEN_CHANGE_MAX = 14  # more than this is another page: the list itself says it
+PAGE_LOAD_S = 6.0  # the most a page just opened is waited for
+PAGE_QUIET_S = 1.2  # nothing new on screen for this long: it has loaded
 APP_SWITCH_TIMEOUT_S = 10.0  # for the first picture of the app a task moved to
 INSPECT_MAX_SHARE = 0.5  # of the screen: a larger zoom shows nothing the screenshot does not
 MAX_NOTES = 200  # of the task, read for the prompt (prompt.kept_notes picks)
@@ -741,6 +743,7 @@ class Brain:
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
         self.draw_budget = draw.DrawBudget()
+        self._loading: float | None = None  # a web page was just opened: when
         self._switched: tuple[float, float | None] | None = None  # moved to another app: when
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
@@ -1958,6 +1961,8 @@ class Brain:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
                 self._opened = None
+                if cmd.args["text"].strip().lower().startswith("http"):
+                    self._loading = self.clock.now()
             else:
                 self._opened = res.opened_app or cmd.args["text"]
             if res.switched_app:
@@ -3203,6 +3208,10 @@ class Brain:
             await self.ring.wait_for(
                 lambda f: self.killswitch.stopped or shows_after(f, t, client_t), APP_SWITCH_TIMEOUT_S, poll=0.1
             )
+        if self._loading is not None:
+            t, self._loading = self._loading, None
+            if not self.cfg.dry_run:
+                await self._page_loaded(t)
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
             changed = await self.ring.wait_change_after(
                 self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t
@@ -3225,6 +3234,17 @@ class Brain:
                     )
             self._last_mutating_cmd = None
         return no_change
+
+    async def _page_loaded(self, t: float) -> None:
+        """Until the page opened at `t` shows and stops changing. Live: the
+        next model call came before the new tab did, and saw the old page.
+        A video never stops: PAGE_LOAD_S is the end of it."""
+        end = self.clock.now() + PAGE_LOAD_S
+        while self.clock.now() < end and not self.killswitch.stopped:
+            last = self.ring.last_changed_t
+            if last is not None and last > t and self.clock.now() - last >= PAGE_QUIET_S:
+                return
+            await asyncio.sleep(0.1)
 
     async def screen_moved(self) -> bool | None:
         """After the last action line that ran: True when a changed frame

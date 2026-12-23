@@ -1,10 +1,13 @@
 """What each model call carries: nothing twice, nothing the task cannot use."""
 
+import asyncio
 from io import BytesIO
+from types import SimpleNamespace
 
 from PIL import Image
 
 from freefall.brain.loop import Brain
+from freefall.capture.ring import FrameRing
 from freefall.brain.prompt import CONFIRMED_CHARS, DRAW_IN_APP, DRAW_SECTION, may_draw, shorter, system_prompt
 from freefall.commands import parse_line
 from freefall.elements import parse_table
@@ -44,7 +47,8 @@ def test_text_that_says_nothing_new_is_left_out():
 def test_drawing_help_goes_only_with_a_task_that_may_draw():
     assert may_draw("dibuja una casa en Paint", "es") and may_draw("circle the save button", "en")
     assert may_draw("nashi mne kota", "ru"), "an unknown language always gets it"
-    assert not may_draw("pon una canción en youtube", "es")
+    assert may_draw("nashi mne kota", "") and may_draw("dibuja un gato", "")
+    assert not may_draw("pon una canción en youtube", "es") and not may_draw("abre la carpeta de fotos", "")
     full, lean = system_prompt(platform="windows"), system_prompt(platform="windows", drawing=False)
     assert DRAW_SECTION not in lean and DRAW_IN_APP not in lean
     assert "Never draw a signature" in lean and 'answer "text"' in lean
@@ -72,3 +76,24 @@ def test_a_zoom_of_most_of_the_screen_sends_no_second_picture():
         Brain._inspect(b, parse_line(line), frame)
         assert len(b.extra_images) == pictures
         assert bool(b.feedback) == (not pictures)
+
+
+def test_a_page_just_opened_is_waited_for_until_it_stops_changing(monkeypatch):
+    """One model call used to be spent on the page as it was before."""
+    now, ring = [10.0], FrameRing()
+    endless = False
+
+    async def sleep(s):
+        now[0] += s
+        if 11.0 <= now[0] <= 12.0 or endless:
+            ring.push(Frame(jpeg=b"x%d" % int(now[0] * 100), width=9, height=9, t=now[0], changed=True))
+
+    monkeypatch.setattr("freefall.brain.loop.asyncio.sleep", sleep)
+    me = SimpleNamespace(
+        killswitch=SimpleNamespace(stopped=False), clock=SimpleNamespace(now=lambda: now[0]), ring=ring
+    )
+    asyncio.run(Brain._page_loaded(me, 10.0))
+    assert 13.0 <= now[0] <= 13.5
+    endless, t = True, now[0]  # a video
+    asyncio.run(Brain._page_loaded(me, t))
+    assert 5.9 <= now[0] - t <= 6.2
