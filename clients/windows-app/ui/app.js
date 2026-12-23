@@ -310,6 +310,15 @@ function showLearned(detail) {
   saveFeed();
 }
 
+// Files put in order by the task that just ended: how many, with Undo.
+function showMoved(detail) {
+  let m;
+  try { m = JSON.parse(detail); } catch { return; }
+  feed(el("div", { class: "learned" }, el("span", {}, m.n === 1 ? t("movedOne") : t("moved", { n: m.n })),
+    el("button", { type: "button", "data-moved": m.id }, t("undo"))));
+  saveFeed();
+}
+
 // A request that gets no answer at all says so, instead of sitting there.
 const NO_ANSWER_MS = 45000;
 let waitTimer = null;
@@ -335,6 +344,8 @@ function handleAgent(e) {
     case "label":
       if (e.label === "Thinking") now(t("thinking"));
       if (e.label === "Learned") showLearned(e.detail);
+      if (e.label === "Sorting files") now(t("sorting"));
+      if (e.label === "Files moved") showMoved(e.detail);
       // A whole file takes the model a while, and is no step of the client's.
       if (e.label.startsWith("Writing ")) { if (steps) now(t("writing", { name: e.label.slice(8) })); else label(t("writing", { name: e.label.slice(8) })); }
       break;
@@ -652,6 +663,13 @@ function onFeedClick(e) {
   const b = e.target.closest("button");
   if (!b) return;
   if (b.hasAttribute("data-try")) { $("text").value = b.textContent; $("text").focus(); renderGo(); return; }
+  if (b.dataset.moved) {
+    call("files_undo", { id: b.dataset.moved }).then((r) => {
+      if (r.left) notice(t("undoneSome", { back: r.back, left: r.left })); else b.replaceWith(t("undone"));
+      saveFeed();
+    }).catch(() => {});
+    return;
+  }
   if (b.dataset.learned) {
     call("learned_undo", { kind: b.dataset.learned, id: b.dataset.id }).then(() => { b.replaceWith(t("undone")); saveFeed(); }).catch(() => {});
     return;

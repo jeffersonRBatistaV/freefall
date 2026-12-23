@@ -66,6 +66,8 @@ VERBS = {
     "ink",
     "copy",
     "file",
+    "folder",
+    "rename",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
@@ -424,6 +426,14 @@ def parse_line(
         if not what:
             return bad('file needs what it holds: file "index.html" "..."')
         return Command("file", {"name": fm.group(1).strip(), "text": what}, raw, index)
+
+    if verb in ("folder", "rename"):
+        names = re.fullmatch(r'"([^"]{1,300})"' + (r'\s+(?:to\s+)?"([^"]{1,300})"' if verb == "rename" else ""), rest)
+        if names is None:
+            how = 'rename "Downloads/a.pdf" "Downloads/PDF/"' if verb == "rename" else 'folder "Downloads"'
+            return bad(f"{verb} needs the path in quotes: {how}") if verb_word.islower() and '"' in rest else None
+        args = {"name": names[1].strip()} | ({"text": names[2].strip()} if verb == "rename" else {})
+        return Command(verb, args, raw, index)
 
     if verb in INK_VERBS:
         return draw.parse(verb, verb_word, rest, raw, index, in_bounds, (width, height), elements, Command)

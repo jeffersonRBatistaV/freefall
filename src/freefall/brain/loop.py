@@ -212,7 +212,7 @@ def keeps_app(
         return False
     if v in ("move", "scroll"):
         return "x" not in a or isinstance(hit, dict)
-    if v in ("wait", "say", "note", "point", "inspect", "type", "file"):
+    if v in ("wait", "say", "note", "point", "inspect", "type", "file", "folder", "rename"):
         return True
     if v in ("click", "double", "el_focus", "el_type", "el_press"):
         el = a.get("element") if v.startswith("el_") else hit
@@ -601,6 +601,7 @@ class Brain:
         user_idle: Callable[[], float] | None = None,
         pointer=None,
         files=None,
+        folders=None,
         elements=None,
         app_notes=None,
         front_app: FrontApp | None = None,
@@ -640,6 +641,8 @@ class Brain:
         self._noted: list[Frame] = []  # the screens it took notes on
         # files.FileMaker for `file "name" "..."` lines; None = not here.
         self.files = files
+        # folders.Folders for `folder` and `rename` lines; None = not here.
+        self.folders = folders
         # Accessibility element tables from the client (elements.ElementStore);
         # None = no tables here, coordinates only.
         self.elements = elements
@@ -1741,6 +1744,11 @@ class Brain:
                 assessment.cancel()  # nothing on the screen is touched
             await self._file(cmd, timing, frame)
             return
+        if cmd.verb in ("folder", "rename"):
+            if assessment is not None:
+                assessment.cancel()  # nothing on the screen is touched
+            await self._folder(cmd, timing)
+            return
         # A note belongs to the task at dispatch, even if the active task
         # changes while we wait for the client to accept the command. A CLI
         # run keeps its notes on its own task (note_task_id).
@@ -2041,6 +2049,34 @@ class Brain:
         self.confirmed.append(f"{shown} ({status})")
         self.print(f"  {shown}: {status}")
         self._log("file", name=name, status=status)
+        if told:
+            self.feedback.append(told)
+        self._finish_timing(timing)
+
+    async def _folder(self, cmd: Command, timing: ActionTiming) -> None:
+        """Look in one of the user's folders, or put files of it in order."""
+        timing.extra["verdict"] = "allow"
+        name, to = cmd.args["name"], cmd.args.get("text")
+        shown = f"folder {quote(name)}" if to is None else f"rename {quote(name)} {quote(to)}"
+        try:
+            if self.folders is None:
+                raise FileError("this session does not reach the user's folders: use the app on the screen")
+            if to is None:
+                status, told = "ok", await asyncio.to_thread(self.folders.listing, name)
+            elif self.cfg.dry_run:
+                status, told = "ok, simulated", ""
+            else:
+                n, told = await asyncio.to_thread(self.folders.rename, name, to)
+                status = f"ok: {n} file(s)"
+                self._ran_action = True
+        except (FileError, OSError) as exc:
+            why = str(exc) if isinstance(exc, FileError) else type(exc).__name__
+            status, told = f"error: {why}", f"{shown} did nothing: {why}"
+            timing.extra["error"] = "folder"
+        timing.dispatched_t = self.clock.now()
+        self.confirmed.append(f"{shown} ({status})")
+        self.print(f"  {shown}: {status}")
+        self._log("folder", status=status)
         if told:
             self.feedback.append(told)
         self._finish_timing(timing)
@@ -2379,6 +2415,7 @@ class Brain:
             app_client=self.cfg.app_client,
             can_open=self.cfg.can_open,
             files=self.files is not None,
+            folders=self.folders is not None,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )

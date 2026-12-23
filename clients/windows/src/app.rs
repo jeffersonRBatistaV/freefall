@@ -107,6 +107,9 @@ pub fn brain_command(python: &Path, addr: SocketAddr, token: &str, setup: &Model
     {
         cmd.env("FREEFALL_FILES_DIR", Path::new(&home).join("Freefall"));
     }
+    if std::env::var_os("FREEFALL_FOLDERS_HOME").is_none() {
+        cmd.env("FREEFALL_FOLDERS_HOME", "auto");
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

@@ -1038,6 +1038,19 @@ class Session:
         # Its own connection: a file is asked for while the planner still streams.
         return FileMaker(get_provider(spec, self.cfg), Path(self.cfg.files_dir))
 
+    def folders(self, b, text):
+        """The user's folders for a task of theirs; None unless the app gave them."""
+        if not (self.cfg.folders_home and self.cfg.files_dir.strip()) or self.mode not in ("background", "drive"):
+            return None
+        from pathlib import Path
+
+        from ..folders import Folders
+
+        # Only what the user wrote: this request, the ones just before it
+        # ("yes, do it") and what they said while it worked.
+        before = [asked for asked, _, user in self.history[-3:] if user]
+        return Folders(self.cfg.folders_home, Path(self.cfg.files_dir), lambda: "\n".join([*before, text, *b.steers]))
+
     def native_pointer(self, spec):
         """The planner's own model, when it is one that points better than it
         writes coordinates. It gets the frames the planner already gets."""
@@ -1297,6 +1310,7 @@ class Session:
             self.mode = previous
             raise
         if user and routine is None:
+            b.folders = self.folders(b, text)
             await self.learn_preferences(text)
             if self.learned is not None and self.mode in ("background", "drive"):
                 with suppress(OSError):
@@ -1436,6 +1450,9 @@ class Session:
                         else f"not finished ({result.status})"
                     )
                 self.remember(t, outcome)
+                if b.folders is not None and b.folders.moved:  # however it ended: the app offers Undo
+                    detail = json.dumps(dict(id=b.folders.id, n=len(b.folders.moved)))
+                    await self.emit("computer.label.updated", label="Files moved", detail=detail)
                 if routine is None:
                     self.learn(b, t, result.status)
             # "asked": the model put a question to the user (spoken as a say

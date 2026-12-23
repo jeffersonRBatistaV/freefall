@@ -15,6 +15,7 @@
 
 mod clone;
 mod learned;
+mod moves;
 mod creds;
 mod memory;
 mod settings;
@@ -778,6 +779,11 @@ fn learned_folder() -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
+fn files_undo(id: String) -> Result<moves::Undone, String> {
+    moves::undo(&moves::folder().ok_or("USERPROFILE is not set")?, &id)
+}
+
+#[tauri::command]
 fn learned_list() -> Result<learned::Learned, String> {
     Ok(learned::list(&learned_folder()?))
 }
@@ -1134,6 +1140,7 @@ fn main() {
             talk,
             restart_brain,
             forget_memory,
+            files_undo,
             learned_list,
             learned_forget,
             learned_undo,

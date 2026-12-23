@@ -287,6 +287,7 @@ def system_prompt(
     draw_visible: bool = False,
     can_open: bool = False,
     files: bool = False,
+    folders: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -294,6 +295,7 @@ def system_prompt(
     on macOS the prompt lists it and stops suggesting Spotlight.
 
     files: `file "name" "..."` makes files here (Config.files_dir).
+    folders: `folder` and `rename` reach the user's own folders (folders.py).
     can_open: the client said it runs `open "Name"` (capability
     `open.apps`): on Windows the prompt lists it and prefers it to Start.
 
@@ -332,6 +334,7 @@ def system_prompt(
         return prompt + el + seen + _language_hint(language)
     el = (ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
     prompt += FILES_PROMPT if files else ""
+    prompt += FOLDERS_PROMPT if folders else ""
     return prompt + el + ((NATIVE_POINT_PROMPT if pointer == "native" else POINT_PROMPT) if pointer else "") + seen + _language_hint(language)
 
 
@@ -341,6 +344,15 @@ file "index.html" "what it must hold, in full detail"   (writes the WHOLE file f
 - For a web page, code, a long text or a table of data, always use file. Never type long content or code into an editor. If the user wants it in an app, make it with file first and then open it there.
 - To copy an app or a page: visit every screen of it first and write a note on each (what it shows, its fields, rules, messages and what each control does); file gets the pictures of the screens you noted. Try its controls once to learn the rules. End the turn after file. Then open "index.html" shows it.
 - To change it, write file with the same name and what to change. Look at the result on the screen before done.
+"""
+FOLDERS_PROMPT = """
+The user's folders (available in this session; Desktop, Documents, Downloads, Pictures, Music and Videos, only one the user named):
+folder "Downloads"                    (lists its files with size and date, next turn; folder "Downloads/*.pdf" only those)
+rename "Downloads/a.pdf" "Downloads/Bills/2026 a.pdf"      (renames or moves one file; makes the folder)
+rename "Downloads/*.jpg" "Pictures/Trip/Trip {n}"          (a whole batch: {n} number, {name} its name, {date} its date)
+rename "Downloads/*.pdf" "Downloads/PDF/"                  (end with / to keep the names)
+- To find, rename, move or sort files always use these, never the file manager's window. Look with folder first and use the names exactly as listed. One line per group; many lines fit in one turn.
+- Nothing can be deleted or replaced, and a file keeps its extension. Look with folder again before done.
 """
 KEPT_NOTES = 15
 

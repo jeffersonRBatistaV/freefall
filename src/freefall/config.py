@@ -122,6 +122,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "pointer_guard_box",
         # The one folder the planner may write files into.
         "files_dir",
+        # Whose folders `folder` and `rename` reach.
+        "folders_home",
         # Per-app notes go into the planner prompt: a user who turned them off
         # keeps them off whatever a cloned repo says.
         "app_notes",
@@ -217,6 +219,10 @@ class Config:
     # `file "name" "..."`: the only folder it writes into. "": no such line.
     # Set by an app that runs on the same computer as the brain.
     files_dir: str = ""
+    # `folder` and `rename` lines reach the user's own folders (folders.py):
+    # "auto" is where the system keeps them, else a folder that holds them.
+    # "": no such lines. Needs files_dir, where the moves are written down.
+    folders_home: str = ""
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
