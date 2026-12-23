@@ -73,6 +73,18 @@ class ProviderError(RuntimeError):
         self.retry_after = retry_after
 
 
+class EmptyReply(ProviderError):
+    """The stream ended normally with no text in it. `cut`: the model used up
+    its tokens (thinking) before it wrote any."""
+
+    def __init__(self, message: str = "the planner returned no text", cut: bool = False) -> None:
+        super().__init__(message)
+        self.cut = cut
+
+
+EMPTY_TRIES = 3  # each try sends the screen again
+
+
 # A model blip: the server was busy or failed, or the connection did. Planning
 # the same turn once more usually works (fix for "a single network error ends
 # the task"). Anything else (a refused key, a bad request, a missing model) is
@@ -129,7 +141,7 @@ def blip_delay(exc: BaseException) -> float | None:
         if _status(e) in BLIP_STATUS:
             wait = getattr(e, "retry_after", None)
             return min(BLIP_MAX_WAIT_S, wait) if wait is not None else BLIP_WAIT_S
-        if _network(e):
+        if _network(e) or isinstance(e, EmptyReply):
             return BLIP_WAIT_S
     return None
 
@@ -152,6 +164,8 @@ def blip_tries(exc: BaseException) -> int:
     (the next try takes as long), more for a connection that dropped."""
     import httpx
 
+    if isinstance(exc, EmptyReply):
+        return EMPTY_TRIES
     slow = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout)
     return 1 if any(isinstance(e, slow) for e in _chain(exc)) else len(BLIP_WAITS_S)
 
@@ -166,6 +180,8 @@ def next_step(exc: BaseException) -> str | None:
             return "Wait a minute or pick another model."
         if status in BLIP_STATUS:
             return "Try again in a minute or pick another model."
+        if isinstance(e, EmptyReply):
+            return "Try again, or pick another model or a lower reasoning effort in Settings > Models."
         if _network(e):
             return "Check your connection or proxy, then try again."
     return None

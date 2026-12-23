@@ -14,6 +14,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod clone;
+mod learned;
 mod creds;
 mod memory;
 mod settings;
@@ -131,6 +132,7 @@ fn model_setup(s: &Settings) -> ModelSetup {
         stt: s.stt.clone(),
         stt_language: s.stt_language.clone(),
         live_words: s.live_words,
+        learn_dir: if s.learn { learned::folder() } else { None },
         keys,
     }
 }
@@ -498,6 +500,7 @@ fn save_settings(app: AppHandle, state: State, settings: Settings, keys: BTreeMa
         || old.stt != settings.stt
         || old.stt_language != settings.stt_language
         || old.live_words != settings.live_words
+        || old.learn != settings.learn
         || keys.values().any(|v| !v.trim().is_empty());
     if model_changed || state.brain.lock().unwrap().is_none() {
         restart(app);
@@ -770,14 +773,38 @@ fn forget_memory(state: State) -> Result<(), String> {
     Ok(())
 }
 
+fn learned_folder() -> Result<PathBuf, String> {
+    learned::folder().ok_or_else(|| "APPDATA is not set".to_string())
+}
+
 #[tauri::command]
-fn confirm(app: AppHandle, state: State, id: String, approved: bool) -> Result<(), String> {
+fn learned_list() -> Result<learned::Learned, String> {
+    Ok(learned::list(&learned_folder()?))
+}
+
+#[tauri::command]
+fn learned_forget(kind: String, id: String) -> Result<(), String> {
+    learned::forget(&learned_folder()?, &kind, &id)
+}
+
+#[tauri::command]
+fn learned_undo(kind: String, id: String) -> Result<(), String> {
+    learned::undo(&learned_folder()?, &kind, &id)
+}
+
+#[tauri::command]
+fn learned_edit(kind: String, id: String, text: String) -> Result<(), String> {
+    learned::edit(&learned_folder()?, &kind, &id, &text)
+}
+
+#[tauri::command]
+fn confirm(app: AppHandle, state: State, id: String, approved: bool, always: Option<bool>) -> Result<(), String> {
     // Allowed: the task goes on, so the panel steps aside again first, before
     // the allowed command runs and the next screen is taken.
     if approved {
         step_aside(&app);
     }
-    send(&state, Command::Confirm { id, approved })
+    send(&state, Command::Confirm { id, approved, always: always == Some(true) })
 }
 
 #[tauri::command]
@@ -1107,6 +1134,10 @@ fn main() {
             talk,
             restart_brain,
             forget_memory,
+            learned_list,
+            learned_forget,
+            learned_undo,
+            learned_edit,
             list_models,
             set_chat,
             forget_chat,

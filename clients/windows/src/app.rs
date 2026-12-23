@@ -29,6 +29,8 @@ pub struct ModelSetup {
     pub stt_language: String,
     /// Show the words while they are said, not only once the request ends.
     pub live_words: bool,
+    /// Where the brain keeps what it learns; None: it learns nothing.
+    pub learn_dir: Option<std::path::PathBuf>,
     /// Key environment variables for the brain (name, value).
     pub keys: Vec<(String, String)>,
 }
@@ -95,6 +97,10 @@ pub fn brain_command(python: &Path, addr: SocketAddr, token: &str, setup: &Model
     if std::env::var_os("FREEFALL_STT_LIVE").is_none() {
         cmd.env("FREEFALL_STT_LIVE", if setup.live_words { "on" } else { "final" });
     }
+    match &setup.learn_dir {
+        Some(dir) => cmd.env("FREEFALL_LEARN_DIR", dir),
+        None => cmd.env_remove("FREEFALL_LEARN_DIR"),
+    };
     // Files the user asks for: the brain runs on this computer.
     if std::env::var_os("FREEFALL_FILES_DIR").is_none()
         && let Some(home) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty())
@@ -294,6 +300,7 @@ mod tests {
             stt: "openai:gpt-4o-mini-transcribe".into(),
             stt_language: "es".into(),
             live_words: true,
+            learn_dir: Some("learned".into()),
             keys: vec![("OPENAI_API_KEY".into(), "sk-test".into())],
         };
         let args = s.args();

@@ -277,7 +277,8 @@
     "ConfirmReply": {
       "x-events": ["confirm.reply"], "x-direction": "client-to-brain", "x-swift": "ConfirmReply",
       "type": "object", "required": ["confirm_id", "approved"], "additionalProperties": false,
-      "properties": {"confirm_id": {"type": "string"}, "approved": {"type": "boolean"}},
+      "properties": {"confirm_id": {"type": "string"}, "approved": {"type": "boolean"},
+                     "always": {"type": "boolean", "description": "With approved, and only on the user's own tick: do not ask for this step in this app again."}},
       "examples": [{"confirm_id": "0004", "approved": false}]
     },
     "ClientState": {
@@ -456,7 +457,10 @@
         "confirm_id": {"type": "string"},
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
-        "countdown_s": {"type": "number"}
+        "countdown_s": {"type": "number"},
+        "always": {"type": "object", "required": ["name", "app"], "additionalProperties": false,
+                   "description": "Only when the app gave the brain a learn_dir: this step may be allowed from now on (a named send button in one app that is not a browser). The user answers it with always in confirm.reply.",
+                   "properties": {"name": {"type": "string"}, "app": {"type": "string"}}}
       },
       "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}]
     },

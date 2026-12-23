@@ -476,7 +476,9 @@ impl<T: Transport> Client<T> {
     /// The user's answer to a confirmation the session kept for them
     /// ([`ConfirmPolicy::Ask`]). After Esc twice every answer is a no.
     /// Err when no such confirmation is waiting (already answered).
-    pub fn reply_confirm(&mut self, confirm_id: &str, approved: bool) -> Result<(), String> {
+    /// `always`: the user ticked "always allow"; it counts only for a step the
+    /// brain offered it for.
+    pub fn reply_confirm(&mut self, confirm_id: &str, approved: bool, always: bool) -> Result<(), String> {
         let Some(i) = self.pending_confirms.iter().position(|r| r.confirm_id == confirm_id) else {
             return Err(format!("no confirmation {confirm_id} is waiting"));
         };
@@ -488,6 +490,7 @@ impl<T: Transport> Client<T> {
             &ConfirmReply {
                 confirm_id: r.confirm_id,
                 approved,
+                always: (approved && always && r.always.is_some()).then_some(true),
             },
         )
     }
@@ -729,6 +732,7 @@ impl<T: Transport> Client<T> {
                     &ConfirmReply {
                         confirm_id: r.confirm_id.clone(),
                         approved,
+                        always: None,
                     },
                 )?;
             }

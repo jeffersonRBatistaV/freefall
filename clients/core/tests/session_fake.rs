@@ -1164,13 +1164,25 @@ fn a_ui_client_keeps_confirmations_for_the_user_and_answers_once() {
     assert!(brain.idle(), "nothing is answered before the user decides");
     assert_eq!(c.pending_confirms.len(), 1);
     assert_eq!(c.pending_confirms[0].summary, "press return (send)");
-    c.reply_confirm("k1", true).unwrap();
+    c.reply_confirm("k1", true, true).unwrap();
     assert_eq!(
         brain.expect("confirm.reply"),
         json!({"confirm_id": "k1", "approved": true})
     );
     assert!(c.pending_confirms.is_empty());
-    assert!(c.reply_confirm("k1", true).is_err(), "answered once");
+    assert!(c.reply_confirm("k1", true, false).is_err(), "answered once");
+
+    // "Always allow" goes back only for a step the brain offered it for.
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k3", "summary": "press #4", "countdown_s": 60, "always": {"name": "Send", "app": "mail"}}),
+    );
+    c.pump(T).unwrap();
+    c.reply_confirm("k3", true, true).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k3", "approved": true, "always": true})
+    );
 
     // After a stop every answer is a no, whatever the user clicks.
     brain.say(
@@ -1181,7 +1193,7 @@ fn a_ui_client_keeps_confirmations_for_the_user_and_answers_once() {
     c.stop_all().unwrap();
     assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
     while !brain.idle() {}
-    c.reply_confirm("k2", true).unwrap();
+    c.reply_confirm("k2", true, false).unwrap();
     assert_eq!(
         brain.expect("confirm.reply"),
         json!({"confirm_id": "k2", "approved": false})

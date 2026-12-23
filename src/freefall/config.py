@@ -106,6 +106,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "stt",
         "stt_early",
         "stt_live",
+        # Notes from here go into every plan: a cloned repo must not supply them.
+        "learn_dir",
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
         "live_provider",
@@ -276,6 +278,9 @@ class Config:
     # "off"; "final": the request once transcribed; "on": also the words while
     # they are said, which sends a cloud service about three times the audio.
     stt_live: str = "off"
+    # Where what is learned from the user's tasks and decisions is kept
+    # (learned.py). The app names the folder; empty: nothing is learned.
+    learn_dir: str = ""
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-live-1"

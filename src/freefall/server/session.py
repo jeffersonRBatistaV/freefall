@@ -29,6 +29,7 @@ from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT, LONG_TASK_HINT, LONG_TASK_TURNS
 from ..commands import PIXELS
 from ..config import split_spec
+from .. import learned
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
@@ -385,6 +386,10 @@ class Session:
         # the app with memory.set. Held in this session only, never written
         # here; it reaches only the planner prompt.
         self.memory = ""
+        # Skills, preferences and "always allow" (learned.py), if the app gave a folder.
+        self.learned = learned.Learned(cfg.learn_dir) if getattr(cfg, "learn_dir", "").strip() else None
+        self.lessons = set()  # skills being written, after their task ended
+        self.always = set()  # confirmations answered "always allow"
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
@@ -880,6 +885,8 @@ class Session:
                         self.resolve(current, r)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
+                    if d["approved"] is True and d.get("always") is True:
+                        self.always.add(d["confirm_id"])
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
                 await self.stop()
@@ -1150,6 +1157,63 @@ class Session:
         self._history.append((self.clock.now(), self.mode, t.title[:300], outcome[:400], t.id in self.user_tasks))
         del self._history[:-TASK_HISTORY]
 
+    async def learn_preferences(self, text):
+        """What the user says they always or never want, in their own words."""
+        if self.learned is None or self.mode not in ("background", "drive"):
+            return
+        for sentence in learned.lasting(text):
+            with suppress(OSError):
+                if p := self.learned.prefer(sentence):
+                    await self.tell_learned("preference", p["id"], p["text"])
+
+    async def tell_learned(self, kind, id, name):
+        """The app shows it, with an Undo. Not a status: self.label stays."""
+        detail = json.dumps(dict(kind=kind, id=id, name=name), ensure_ascii=False)
+        await self.emit("computer.label.updated", label="Learned", detail=detail)
+
+    def learn(self, b, t, status):
+        """A task of the user's ended: note how its skill worked, and write one
+        for a long task that ended well with none, or whose skill fell short.
+        One text-only model call, after the task, that never holds up the next."""
+        if self.learned is None or t.id not in self.user_tasks or self.mode not in ("background", "drive"):
+            return
+        ok = status == "done"
+        try:
+            if b.skill and status != "asked":
+                self.learned.ended(b.skill, ok)
+        except OSError as exc:
+            log(f"learned: {exc}")
+            return
+        wrong = sum("(error" in c or "(denied" in c for c in b.confirmed)
+        if not ok or scripted(self.cfg.provider) or len(learned.acted(b.confirmed)) < learned.MIN_STEPS:
+            return
+        if b.skill and not b.steers and wrong < 2:
+            return  # it did its job
+        lesson = asyncio.create_task(self.write_lesson(b, t.title))
+        self.lessons.add(lesson)
+        lesson.add_done_callback(self.lessons.discard)
+
+    async def write_lesson(self, b, request):
+        try:
+            old = next((s for s in self.learned.skills() if s["id"] == b.skill), None)
+            request = "\n".join([request, *(f"(while it worked, the user said: {s})" for s in b.steers)])
+            # Its own connection, and no reasoning effort: a short text.
+            vendor, _, model = self.cfg.provider.partition(":")
+            level = model.rpartition("@")
+            if level[0] and level[2].lower() in ("off", "low", "medium", "high"):
+                model = level[0]
+            provider = get_provider(f"{vendor}:{model}" if model else vendor, self.cfg)
+            app = self.target_app or self.state.get("frontmost_app") or ""
+            async with asyncio.timeout(90):
+                made = await learned.write_skill(provider, request, b.confirmed, str(app), old)
+            if made is None:
+                return
+            kept = self.learned.keep(*made, str(app), replace=old["id"] if old else None)
+            if kept:
+                await self.tell_learned("better" if old else "skill", kept["id"], kept["name"])
+        except Exception as exc:  # learning is an extra: it never shows as a failed task
+            log(f"learned: {error_text(exc)}")
+
     def turn_busy(self):
         """True while a planner task or a Live `act` owns the single turn."""
         return self.stopping or self.acting or (self.job is not None and not self.job.done())
@@ -1186,6 +1250,8 @@ class Session:
             await self.stop()
             return
         b.steer(text)
+        b.steers.append(text)
+        await self.learn_preferences(text)
         # A recorded routine must be exactly the request the user made.
         b.recording = None
         await self.label("Thinking")
@@ -1230,6 +1296,14 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        if user and routine is None:
+            await self.learn_preferences(text)
+            if self.learned is not None and self.mode in ("background", "drive"):
+                with suppress(OSError):
+                    hint, b.skill = self.learned.hint(text)
+                    if hint:
+                        b.hints.append(hint)
+                        b.private_hints.append(hint)  # like the memory: never in the run log
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -1362,6 +1436,8 @@ class Session:
                         else f"not finished ({result.status})"
                     )
                 self.remember(t, outcome)
+                if routine is None:
+                    self.learn(b, t, result.status)
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
@@ -1810,6 +1886,8 @@ class Session:
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):
                     await self.warming
+            for lesson in list(self.lessons):
+                lesson.cancel()
             await self.stop(False)
 
     async def call(self, op, **args):

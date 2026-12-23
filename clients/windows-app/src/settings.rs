@@ -38,6 +38,8 @@ pub struct Settings {
     pub ask_before_risky: bool,
     /// Remember earlier requests (memory.json) and send them to the brain.
     pub remember: bool,
+    /// Learn from finished tasks and from what the user decides (learned.rs).
+    pub learn: bool,
     /// Read replies aloud with a Windows voice.
     pub speak_replies: bool,
     /// Push-to-talk shortcut, Tauri's accelerator syntax.
@@ -65,6 +67,7 @@ impl Default for Settings {
             share_for_tools: false,
             ask_before_risky: true,
             remember: true,
+            learn: true,
             speak_replies: false,
             shortcut: "Control+Space".into(),
             companion: true,

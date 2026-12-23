@@ -18,10 +18,11 @@ from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
+from .. import learned
 from ..providers.base import Message
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside, command_element, element_dialog, element_name, element_role
 from ..tasks.routines import Recording
 
 
@@ -174,8 +175,26 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
+    def always_rule(self, cmd, verdict):
+        """What "always allow" would cover here, or None. Only for the user's
+        own tasks: one from an MCP client or the live model asks each time."""
+        s = self.s
+        if getattr(s, "learned", None) is None or getattr(s, "current", None) not in s.user_tasks:
+            return None
+        front = s.state.get("frontmost_app")
+        app = s.target_app or (front if isinstance(front, str) else None)
+        el = command_element(cmd)
+        if el is None or self.held:
+            return None
+        return learned.allow_rule(
+            cmd.verb, el, element_name(el), element_role(el), element_dialog(el), app, verdict.force
+        )
+
     async def ask(self, cmd, verdict):
         s = self.s
+        rule = self.always_rule(cmd, verdict)
+        if rule and s.learned.allowed(rule):
+            return True
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
         # A floor on the target names what the line lands on: `press space
@@ -198,7 +217,16 @@ class WireGate(SafetyGate):
             cmd_id=s.cmd_id,
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
+            **({"always": {"name": rule["name"], "app": rule["app"]}} if rule else {}),
         )
+        if rule:
+            always = key in s.always
+            s.always.discard(key)
+            with suppress(OSError):
+                if approved is True and always:
+                    s.learned.allow(rule)
+                elif approved is False and (p := s.learned.deny(rule, s.cfg.stt_language or "")):
+                    await s.tell_learned("preference", p["id"], p["text"])
         await s.label("Working")
         return approved is True
 

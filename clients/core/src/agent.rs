@@ -38,7 +38,7 @@ pub enum Command {
     /// The Stop button: the same as Esc twice.
     Stop,
     /// The user's answer to [`Event::Confirm`].
-    Confirm { id: String, approved: bool },
+    Confirm { id: String, approved: bool, always: bool },
     /// The user's memory (earlier tasks, preferences) for the planner:
     /// `memory.set`. Empty: memory off, and the brain forgets this session's
     /// earlier tasks too.
@@ -96,6 +96,8 @@ pub enum Event {
         id: String,
         summary: String,
         countdown_s: f64,
+        /// The button and app "always allow" would cover, if it may.
+        always: Option<(String, String)>,
     },
     /// A task changed (`active`, `done`, `stopped` ...).
     Task { state: String, title: String },
@@ -399,8 +401,8 @@ impl<T: Transport> Session<T> {
             Command::Stop => {
                 self.c.stop_all()?;
             }
-            Command::Confirm { id, approved } => {
-                if let Err(e) = self.c.reply_confirm(&id, approved) {
+            Command::Confirm { id, approved, always } => {
+                if let Err(e) = self.c.reply_confirm(&id, approved, always) {
                     emit(Event::Log { line: e });
                 }
             }
@@ -482,6 +484,7 @@ impl<T: Transport> Session<T> {
                     id: r.confirm_id.clone(),
                     summary: r.summary.clone(),
                     countdown_s: r.countdown_s,
+                    always: r.always.as_ref().map(|a| (a.name.clone(), a.app.clone())),
                 });
             }
         }
@@ -543,6 +546,7 @@ mod tests {
             id: "k1".into(),
             summary: "send".into(),
             countdown_s: 10.0,
+            always: None,
         })
         .unwrap();
         assert_eq!(v["kind"], "confirm");

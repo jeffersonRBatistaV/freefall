@@ -276,6 +276,7 @@ fn the_user_answers_confirmations_and_stop_stops() {
     cmds.send(Command::Confirm {
         id: "k1".into(),
         approved: true,
+        always: true, // not offered by the brain: it stays here
     })
     .unwrap();
     assert_eq!(

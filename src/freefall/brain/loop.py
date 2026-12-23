@@ -55,6 +55,7 @@ from ..providers.base import (
     Message,
     Provider,
     ProviderError,
+    EmptyReply,
     blip_delay,
     blip_tries,
     next_step,
@@ -228,6 +229,9 @@ def sends_keys(cmd: Command) -> bool:
     if cmd.verb in ("type", "press", "el_type", "el_press"):
         return True
     return cmd.verb == "hold" and cmd.args.get("key") != "mouse"
+
+
+MORE_ROOM, MOST_ROOM = 2000, 8000  # tokens, for a model that thinks past its limit
 
 
 @dataclass
@@ -681,6 +685,9 @@ class Brain:
         self.hints: list[str] = []
         # Hints that go to the model but stay out of run logs (the user's memory).
         self.private_hints: list[str] = []
+        self._more_room = 0  # tokens added to each reply after one was all thinking
+        self.skill: str | None = None  # the learned skill among the hints (learned.py)
+        self.steers: list[str] = []  # what the user said while it worked
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
@@ -2424,7 +2431,7 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens + self._more_room)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -2526,9 +2533,10 @@ class Brain:
                     self._log("stream_gap", turn=turn, waiting=guard.missing)
                     self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
                 elif not guard.text.strip() and not self._stopping():
-                    # A stream of role or usage events can end normally. Sending
-                    # the screen again with command feedback would waste a turn.
-                    raise ProviderError("the planner returned no text")
+                    # A stream of role or usage events can end normally. The
+                    # turn is planned again (blip_delay), with no feedback: the
+                    # model wrote nothing to answer to.
+                    raise EmptyReply(cut=bool(getattr(getattr(self.provider, "timing", None), "truncated", False)))
                 elif getattr(getattr(self.provider, "timing", None), "truncated", False) and parser.buffer.strip():
                     # The reply stopped at the token limit in the middle of a
                     # line: `click 640 300` cut to `click 640 3` is a valid
@@ -3474,6 +3482,10 @@ class Brain:
                     # A few times per turn, waiting longer each time.
                     wait = max(wait, BLIP_WAITS_S[blip_retried])
                     blip_retried += 1
+                    if getattr(exc, "cut", False):
+                        # Thinking used up the reply: the same limit would end
+                        # the same way. Kept for the rest of the task.
+                        self._more_room = min(MOST_ROOM, self._more_room * 2 or MORE_ROOM)
                     self.print(
                         f"model call failed ({error_text(exc, limit=200)}); trying this turn again in {wait:g} s"
                     )

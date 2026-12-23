@@ -270,6 +270,9 @@ pub struct InputNack {
 pub struct ConfirmReply {
     pub confirm_id: String,
     pub approved: bool,
+    /// Do not ask for this step again (only with `always` in the request).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -420,6 +423,16 @@ pub struct ConfirmRequest {
     pub cmd_id: Option<String>,
     pub summary: String,
     pub countdown_s: f64,
+    /// The step may be allowed from now on, if the user ticks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always: Option<AlwaysAllow>,
+}
+
+/// What "always allow" would cover: one named button in one app.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct AlwaysAllow {
+    pub name: String,
+    pub app: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

@@ -279,12 +279,15 @@ function speak(text) {
   speechSynthesis.speak(u);
 }
 
-function askCard(title, body, yes, no, onAnswer, seconds) {
+// `offer`: a box to tick with the answer ("always allow this").
+function askCard(title, body, yes, no, onAnswer, seconds, offer) {
   const card = el("div", { class: "ask", role: "alertdialog" });
-  const answer = (ok) => { card.remove(); clearInterval(timer); onAnswer(ok); };
+  const answer = (ok) => { card.remove(); clearInterval(timer); onAnswer(ok, tick0.checked); };
+  const tick0 = el("input", { type: "checkbox" });
   const yesBtn = el("button", { class: "btn primary", onclick: () => answer(true) }, yes);
   const noBtn = el("button", { class: "btn", onclick: () => answer(false) }, no);
-  card.append(el("p", {}, el("strong", {}, title), " ", body), el("div", { class: "row" }, noBtn, yesBtn));
+  card.append(el("p", {}, el("strong", {}, title), " ", body),
+    offer ? el("label", { class: "check" }, tick0, el("span", {}, offer)) : null, el("div", { class: "row" }, noBtn, yesBtn));
   let left = Math.floor(seconds || 0);
   let timer;
   if (left > 0) {
@@ -294,6 +297,17 @@ function askCard(title, body, yes, no, onAnswer, seconds) {
   }
   feed(card);
   yesBtn.focus();
+}
+
+// Something was learned from a task or from what the user said: one line, with Undo.
+function showLearned(detail) {
+  let l;
+  try { l = JSON.parse(detail); } catch { return; }
+  const say = { skill: "learnedSkill", better: "learnedBetter", preference: "learnedPreference" }[l.kind];
+  if (!say) return;
+  feed(el("div", { class: "learned" }, el("span", {}, t(say, { name: l.name })),
+    el("button", { type: "button", "data-learned": l.kind, "data-id": l.id }, t("undo"))));
+  saveFeed();
 }
 
 // A request that gets no answer at all says so, instead of sitting there.
@@ -320,6 +334,7 @@ function handleAgent(e) {
     case "ready": break;
     case "label":
       if (e.label === "Thinking") now(t("thinking"));
+      if (e.label === "Learned") showLearned(e.detail);
       // A whole file takes the model a while, and is no step of the client's.
       if (e.label.startsWith("Writing ")) { if (steps) now(t("writing", { name: e.label.slice(8) })); else label(t("writing", { name: e.label.slice(8) })); }
       break;
@@ -352,7 +367,8 @@ function handleAgent(e) {
       break;
     }
     case "confirm":
-      askCard(t("confirmTitle"), e.summary, t("allow"), t("deny"), (ok) => call("confirm", { id: e.id, approved: ok }), e.countdown_s);
+      askCard(t("confirmTitle"), e.summary, t("allow"), t("deny"), (ok, always) => call("confirm", { id: e.id, approved: ok, always }), e.countdown_s,
+        e.always ? t("alwaysAllow", { name: e.always[0], app: appName(e.always[1]) }) : null);
       speak(`${t("confirmTitle")} ${e.summary}`);
       break;
     case "task":
@@ -636,6 +652,10 @@ function onFeedClick(e) {
   const b = e.target.closest("button");
   if (!b) return;
   if (b.hasAttribute("data-try")) { $("text").value = b.textContent; $("text").focus(); renderGo(); return; }
+  if (b.dataset.learned) {
+    call("learned_undo", { kind: b.dataset.learned, id: b.dataset.id }).then(() => { b.replaceWith(t("undone")); saveFeed(); }).catch(() => {});
+    return;
+  }
   if (b.dataset.cloneOpen) call("clone_open", { id: b.dataset.cloneOpen, inFolder: false }).catch(() => {});
   else if (b.dataset.cloneFolder) call("clone_open", { id: b.dataset.cloneFolder, inFolder: true }).catch(() => {});
   else if (b.dataset.cloneStop) call("clone_stop").catch(() => {});
@@ -922,6 +942,7 @@ function renderSettings() {
   const privateBox = el("input", { type: "checkbox", checked: s.private_only });
   const toolsBox = el("input", { type: "checkbox", checked: s.share_for_tools });
   const askBox = el("input", { type: "checkbox", checked: s.ask_before_risky !== false });
+  const learnBox = el("input", { type: "checkbox", checked: s.learn !== false });
   const rememberBox = el("input", { type: "checkbox", checked: s.remember !== false });
   const uiLang = el("select", {}, ["auto", "en", "es"].map((v) => el("option", { value: v }, v === "auto" ? t("auto") : v === "en" ? "English" : "Español")));
   uiLang.value = s.language || "auto";
@@ -966,9 +987,10 @@ function renderSettings() {
   const panels = {
     modelsSection: [provider.el, decider.el, stt.el, keysTitle, keysHelp, keysBox],
     voiceSection: [field(t("language"), lang, t("languageHelp")), field(t("shortcut"), shortcut, t("shortcutHelp")), check(wordsBox, "liveWords"), check(speakBox, "speak")],
-    permitSection: [check(askBox, "askRisky"), check(privateBox, "privateOnly"), check(toolsBox, "shareTools"), check(rememberBox, "remember"),
-      el("div", { class: "line" }, button("forget", async () => { await call("forget_memory"); notice(t("forgotten")); })),
+    permitSection: [check(askBox, "askRisky"), check(privateBox, "privateOnly"), check(toolsBox, "shareTools"),
       el("h2", {}, t("driveSection")), driveBox],
+    memorySection: [check(learnBox, "learn"), learnedList(), check(rememberBox, "remember"),
+      el("div", { class: "line" }, button("forget", async () => { await call("forget_memory"); notice(t("forgotten")); }))],
     generalSection: [field(t("uiLanguage"), uiLang), check(companionBox, "companion"),
       el("details", {}, el("summary", {}, t("advanced")),
         el("div", { class: "line" }, button("restartBrain", () => call("restart_brain")), button("quit", () => call("quit"), "btn danger")))],
@@ -996,7 +1018,7 @@ function renderSettings() {
         if (!provider.value()) { notice(t("pickPlanner")); return; }
         const settings = { ...s, provider: provider.value(), decider: decider.value(), stt: stt.value(),
           stt_language: lang.value.trim(), shortcut: shortcut.value.trim(), live_words: wordsBox.checked, speak_replies: speakBox.checked,
-          companion: companionBox.checked, private_only: privateBox.checked, share_for_tools: toolsBox.checked, ask_before_risky: askBox.checked, remember: rememberBox.checked, drive_allowed: driveAllowed, language: uiLang.value };
+          companion: companionBox.checked, private_only: privateBox.checked, share_for_tools: toolsBox.checked, ask_before_risky: askBox.checked, remember: rememberBox.checked, learn: learnBox.checked, drive_allowed: driveAllowed, language: uiLang.value };
         if (!settings.drive_allowed && settings.mode === "drive") settings.mode = "dry-run";
         await call("save_settings", { settings, keys: collectKeys(keysBox) });
         await load();
@@ -1005,6 +1027,35 @@ function renderSettings() {
         notice(t("saved"));
       } }, t("save"))),
   );
+}
+
+// Everything learned: to read, correct or delete. Changes here count at once.
+function learnedList() {
+  const box = el("div", { class: "known-list" });
+  const change = async (cmd, args, done) => { try { await call(cmd, args); notice(t(done)); } catch { /* call() showed why */ } };
+  const draw = async () => {
+    const l = await invoke("learned_list").catch(() => null);
+    box.replaceChildren();
+    if (!l || !(l.skills?.length || l.preferences?.length || l.allow?.length)) { box.append(el("p", { class: "small" }, t("learnedNone"))); return; }
+    const remove = (kind, id) => el("button", { class: "btn small", type: "button", onclick: async () => { await change("learned_forget", { kind, id }, "learnedGone"); draw(); } }, t("learnedDelete"));
+    const group = (title, items) => { if (items.length) box.append(el("h2", {}, t(title)), ...items); };
+    group("learnedSkills", l.skills.map((k) => {
+      const steps = el("textarea", { rows: 7, "aria-label": k.name });
+      steps.value = k.body;
+      return el("details", { class: "known" }, el("summary", {}, el("b", {}, k.name), k.resting ? el("small", {}, t("learnedResting")) : null),
+        el("p", { class: "small" }, k.when),
+        el("div", { class: "field" }, steps),
+        el("div", { class: "line" }, el("button", { class: "btn small", type: "button", onclick: () => change("learned_edit", { kind: "skill", id: k.id, text: steps.value }, "saved") }, t("save")), remove("skill", k.id)));
+    }));
+    group("learnedPreferences", l.preferences.map((p) => {
+      const words = textInput(p.text, { maxlength: 200, "aria-label": t("learnedPreferences") });
+      words.addEventListener("change", async () => { await change("learned_edit", { kind: "preference", id: p.id, text: words.value }, "saved"); draw(); });
+      return el("div", { class: "known-row field" }, words, remove("preference", p.id));
+    }));
+    group("learnedAllowed", l.allow.map((a) => el("div", { class: "known-row" }, el("span", {}, t("allowedIn", { name: a.name, app: appName(a.app) })), remove("allow", a.id))));
+  };
+  draw();
+  return box;
 }
 
 // ---------- start ----------
