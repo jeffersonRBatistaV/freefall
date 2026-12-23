@@ -5,7 +5,7 @@ one of them, in the middle of a task the user is not watching, is what made
 the app useless to its user, so for the tasks they start themselves:
 
 - With confirmations off, only what cannot be taken back asks: paying,
-  signing, typing into a password field nobody mentioned, and sending the very
+  signing, typing into a password field, and sending the very
   same thing twice. Opening a sign-in page, a "Subscribe" or "Get" button, a
   closed tab or a control the brain could not read do not.
 - Sending, and a button that deletes, show a short notice (`auto`): the app

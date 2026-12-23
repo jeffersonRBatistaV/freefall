@@ -397,8 +397,12 @@ fn count_down(app: &AppHandle, id: &str, seconds: f64) {
     } else {
         on_top(app, true);
         come_back(app);
+        // The user minimized the panel: the bar shows it.
         if !in_sight(app, "main") {
-            return;
+            let shown = app.get_webview_window("main").is_some_and(|w| show_bar(app, &w, false).is_ok());
+            if !shown || !in_sight(app, "bar") {
+                return;
+            }
         }
     }
     app.state::<Shared>().counting.lock().unwrap().insert(id.to_string());
@@ -895,10 +899,10 @@ fn hide_bar(app: &AppHandle) {
 /// aside. After a background task the user is at work in another app: the
 /// panel shows, but the keyboard stays where it is.
 fn come_back(app: &AppHandle) {
+    hide_bar(app); // also one shown for a countdown, the panel minimized
     if app.state::<Shared>().stepped_aside.swap(false, std::sync::atomic::Ordering::SeqCst)
         && let Some(w) = app.get_webview_window("main")
     {
-        hide_bar(app);
         if driving(app) {
             set_minimized(&w, false, true);
             let _ = w.show();

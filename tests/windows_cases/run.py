@@ -11,7 +11,8 @@ Each task starts with another app in front, so it must find its own.
     python tests/windows_cases/run.py [case ...]
 
 Needs pywin32, Playwright's Chromium and a debug build of clients/windows-app
-(FREEFALL_APP: another path to it).
+(FREEFALL_APP: another path to it). Build it with CARGO_PROFILE_DEV_OPT_LEVEL=2:
+unoptimised, a picture takes seconds and the model is told its clicks did nothing.
 """
 
 import json
@@ -32,6 +33,7 @@ APP = Path(os.environ.get("FREEFALL_APP", ROOT / "clients/windows-app/target/deb
 PYTHON = os.environ.get("FREEFALL_PYTHON", sys.executable)
 PAGES, MODEL, BRAIN = 8791, 8000, 8776
 SITE = f"http://127.0.0.1:{PAGES}/?c="
+KEEP = bool(os.environ.get("FREEFALL_CASES_KEEP"))  # leave each case's folder behind
 PATIENCE = 6  # looks at a page that does not show the next control yet
 
 # case: (request, the model's turns, mode, sends announced, what must be true)
@@ -97,11 +99,11 @@ CASES = {
         ],
         "background",
         0,
-        lambda s, files: files == ["Fotos/playa.jpg", "Fotos/perro.jpg", "PDF/factura.pdf", "PDF/recibo.pdf", "notas.txt"],
+        lambda s, files: files == ["Fotos/perro.jpg", "Fotos/playa.jpg", "PDF/factura.pdf", "PDF/recibo.pdf", "notas.txt"],
     ),
     "ajuste": (
         "¿dónde se cambian las notificaciones?",
-        ['box {button "Notificaciones"} "aquí"\nsay "Pulsa Notificaciones"', 'done "Señalado"'],
+        ['box {button "Notificaciones"} "aquí"\nsay "Pulsa Notificaciones"'],
         "guide",
         0,
         lambda s, files: s["clicks"] == 0,
@@ -157,7 +159,7 @@ class Model(BaseHTTPRequestHandler):
         q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         last = q["messages"][-1]["content"]
         screen = last if isinstance(last, str) else "\n".join(p.get("text", "") for p in last)
-        asked.append(screen)
+        asked.append(f"t={time.time():.1f}\n{screen}")
         line = fill(turns[0], screen) if turns else 'done "sin guion"'
         if line is not None:
             waited = 0
@@ -192,8 +194,9 @@ class Site(BaseHTTPRequestHandler):
     def do_POST(self):
         global state
         got = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if got.get("kind"):
+        if got.get("kind") in CASES or got.get("kind") == "inicio":
             state = got
+            asked.append(f"t={time.time():.1f}\npage: {json.dumps(got, ensure_ascii=False)}")
         self.send_response(200)
         self.end_headers()
 
@@ -212,6 +215,18 @@ def events(path: Path, start: int) -> list[dict]:
 
 def end(p: subprocess.Popen) -> None:
     subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+
+
+PROFILE = Path(tempfile.gettempdir()) / f"freefall-cases-profile-{os.getpid()}"
+
+
+def browser(url: str) -> subprocess.Popen:
+    exe = sorted(Path(os.environ["LOCALAPPDATA"], "ms-playwright").glob("chromium-*/chrome-win*/chrome.exe"))[-1]
+    return subprocess.Popen(
+        [exe, f"--user-data-dir={PROFILE}", "--no-first-run", "--no-default-browser-check", "--disable-sync"]
+        + ["--disable-features=CalculateNativeWinOcclusion,Translate", "--disable-backgrounding-occluded-windows"]
+        + ["--disable-renderer-backgrounding", "--window-position=60,40", "--window-size=1100,860", url]
+    )
 
 
 def one(name: str) -> tuple[bool, str]:
@@ -267,16 +282,12 @@ def one(name: str) -> tuple[bool, str]:
     (box / "home" / ".freefall" / "client-consent.json").write_text('{"accepted": []}', "ascii")
     running = []
     try:
-        exe = sorted(Path(os.environ["LOCALAPPDATA"], "ms-playwright").glob("chromium-*/chrome-win*/chrome.exe"))[-1]
-        running.append(
-            subprocess.Popen(
-                [exe, f"--user-data-dir={box / 'profile'}", "--no-first-run", "--no-default-browser-check", "--disable-sync"]
-                + ["--disable-features=CalculateNativeWinOcclusion,Translate", "--disable-backgrounding-occluded-windows"]
-                + ["--disable-renderer-backgrounding", "--window-position=60,40", "--window-size=1100,860"]
-                + [SITE + ("ajuste" if guide else "inicio")]
-            )
-        )
-        time.sleep(4)
+        running.append(browser(SITE + ("ajuste" if guide else "inicio")))
+        for _ in range(40):
+            time.sleep(0.5)
+            if state:
+                break
+        time.sleep(2)
         if not guide:  # another app, in front of the browser
             window = "import tkinter as t; w = t.Tk(); w.title('Notas'); w.geometry('700x500+200+150'); w.mainloop()"
             running.append(subprocess.Popen([sys.executable, "-c", window]))
@@ -310,18 +321,19 @@ def one(name: str) -> tuple[bool, str]:
         ok = ok and all(e.get("auto") for e in announced) and (sends is None or len(announced) == sends)
         if guide:
             ok = ok and any(e["kind"] == "draw" for e in got)
-        detail = f"{seconds:4.0f} s, {len(asked)} turns, {len(announced)} announced"
+        detail = f"{seconds:4.0f} s, {sum("\npage: " not in a for a in asked)} turns, {len(announced)} announced"
         if not ok:
             detail += f"\n  ended: {how}; left: {turns}\n  page: {state}\n  files: {files}\n  kept in {box}\n  " + "\n  ".join(
                 json.dumps(e, ensure_ascii=False)[:300] for e in got if e["kind"] in ("planned", "result", "error", "confirm", "ended")
             )
+        if not ok or KEEP:
             (box / "asked.txt").write_text("\n=====\n".join(asked), "utf-8")
         return ok, detail
     finally:
         for p in reversed(running):
             end(p)
         time.sleep(1)
-        if sys.exc_info()[0] is None and "ok" in locals() and ok:
+        if sys.exc_info()[0] is None and "ok" in locals() and ok and not KEEP:
             shutil.rmtree(box, ignore_errors=True)
 
 
@@ -372,6 +384,10 @@ def main() -> int:
         try:
             for port, handler in ((MODEL, Model), (PAGES, Site)):
                 threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), handler).serve_forever, daemon=True).start()
+            # A new profile never loads its first page on this desktop; its second run does.
+            first = browser("about:blank")
+            time.sleep(6)
+            end(first)
             for name in names:
                 ok, detail = one(name)
                 bad += not ok
@@ -381,6 +397,9 @@ def main() -> int:
 
             traceback.print_exc(file=out)
             return 1
+        finally:
+            time.sleep(1)
+            shutil.rmtree(PROFILE, ignore_errors=True)
     return min(bad, 1)
 
 
