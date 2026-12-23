@@ -361,6 +361,7 @@ function handleAgent(e) {
       if (e.label === "Learned") showLearned(e.detail);
       if (e.label === "Sorting files") now(t("sorting"));
       if (e.label === "Files moved") showMoved(e.detail);
+      if (e.label === "Summary" && e.detail) { feed(el("div", { class: "reply" }, e.detail)); speak(e.detail); }
       if (e.label === "Tokens") { showTokens(e.detail); saveFeed(); }
       // A whole file takes the model a while, and is no step of the client's.
       if (e.label.startsWith("Writing ")) { if (steps) now(t("writing", { name: e.label.slice(8) })); else label(t("writing", { name: e.label.slice(8) })); }

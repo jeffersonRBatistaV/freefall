@@ -767,6 +767,7 @@ class Brain:
         self._shown: frozenset[str] | None = None  # what the elements said last turn
         self._screens: dict[frozenset[str], int] = {}  # turns that began on each screen
         self._acted_last = False
+        self._typed_into: list[tuple[str, str, str, str]] = []  # role, name, what it held, the text
         self._circling = False
         self._typed_ever: set[str] = set()  # type lines this run has written
         self._prev_done = False  # the last turn that acted also wrote done (and was refused)
@@ -1933,6 +1934,9 @@ class Brain:
             elif cmd.verb in draw.ALL_DRAW_VERBS:
                 self._drew = True
             self._note_typed(cmd, focused, sends is not None)
+            el = cmd.args.get("element")
+            if cmd.verb == "el_type" and isinstance(el, dict) and (held := str(el.get("value") or "").strip()):
+                self._typed_into.append((element_role(el), element_name(el), held, cmd.args.get("text", "").strip()))
             if sends is not None:
                 self._sent.append((self._turn_no, sends))
         status = "ok" if res.error is None else f"error: {res.error}"
@@ -2298,6 +2302,22 @@ class Brain:
             or (self.frame_ready and frame is not None and not self.frame_ready(frame))
         )
 
+    def _note_joined(self, elements) -> None:
+        """Say so when typed text ended up glued to what its field already
+        held ("VacacionesVerano 2026"). The prompt warns of it, and a small
+        model still finished over it."""
+        typed, self._typed_into = self._typed_into, []
+        for role, name, held, text in typed:
+            if text and any(
+                (element_role(e), element_name(e), str(e.get("value") or "").strip()) == (role, name, held + text)
+                for e in elements
+            ):
+                self.feedback.append(
+                    f"The {role} {quote(name[:60])} already held {quote(held[:80])}, so your text was added after it. "
+                    "If it had to replace it: click the field, press ctrl+a (cmd+a on a Mac), type it again, and redo "
+                    "what you did with the joined text."
+                )
+
     def _note_screen_change(self, shown: frozenset[str]) -> None:
         """Tell the model what its last turn changed, and when it is back on
         a screen it already had. Small models miss both (live: "Cart: 2 x" at
@@ -2372,6 +2392,7 @@ class Brain:
             )
         if table is not None and not self.cfg.dry_run:
             self._note_screen_change(table.shown())
+            self._note_joined(table.elements.values())
         if (box := name_box(table)) and not self.cfg.guide:
             self.feedback.append(
                 f"This is a spreadsheet and the selected cell is {box[0]}. To go to a cell write: cell D2 (exact; then "

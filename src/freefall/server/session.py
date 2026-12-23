@@ -1476,6 +1476,10 @@ class Session:
                     self.learn(b, t, result.status)
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
+            # What the model says it did: the app's last line of the task.
+            told = getattr(b, "_done_summary", None)
+            if result.status == "done" and not b.cfg.guide and told not in (None, "done", *b.said):
+                await self.emit("computer.label.updated", label="Summary", detail=told[:2000])
             if result.status in ("done", "asked"):
                 self.tasks.note(result.summary or result.status, t.id)
                 if result.status == "asked":
