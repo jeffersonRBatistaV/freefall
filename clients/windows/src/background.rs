@@ -18,8 +18,6 @@ pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
 pub const WM_CHAR: u32 = 0x0102;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
-/// Between the pointer coming over a control and the press.
-const HOVER_MS: u64 = 40;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_RBUTTONDOWN: u32 = 0x0204;
@@ -102,9 +100,9 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
                 let msg = if matches!(e, PlannedEvent::MouseDown { .. }) {
                     if buttons == 0 {
                         // An app that draws its own controls (Blender, games)
-                        // presses the one it last saw the pointer over.
+                        // presses the one it last saw the pointer over. No pause
+                        // after it: Windows soon tells it the real one is elsewhere.
                         out.push(Msg::Mouse { msg: WM_MOUSEMOVE, x, y, wparam: 0 });
-                        out.push(Msg::Sleep { ms: HOVER_MS });
                     }
                     buttons |= mk;
                     down
@@ -210,7 +208,6 @@ mod tests {
             messages(&ev).unwrap(),
             vec![
                 Msg::Mouse { msg: WM_MOUSEMOVE, x: 120.5, y: 40.5, wparam: 0 },
-                Msg::Sleep { ms: HOVER_MS },
                 Msg::Mouse {
                     msg: WM_LBUTTONDOWN,
                     x: 120.5,
@@ -292,7 +289,7 @@ mod tests {
         assert_eq!(mouse[14], (WM_LBUTTONUP, 70.5, 34.5, 0));
         assert_eq!(mouse.len(), 15);
         // An app starts a drag of its own between one move and the next.
-        assert_eq!(msgs.iter().filter(|m| matches!(m, Msg::Sleep { .. })).count(), 14);
+        assert_eq!(msgs.iter().filter(|m| matches!(m, Msg::Sleep { .. })).count(), 13);
     }
 
     #[test]
