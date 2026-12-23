@@ -52,6 +52,7 @@ from ..safety import egress
 from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
+from ..thinker import Thinker, spec_for
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
@@ -552,6 +553,7 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            **({"thinker": self.thinker_spec()} if self.thinker_spec() else {}),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
@@ -1067,6 +1069,22 @@ class Session:
         """Frames show only the target app's windows (Private mode)."""
         return bool(self.target_app) and self.capture_mode == "app" and not self.local
 
+    def thinker_spec(self, provider=None) -> str:
+        """The model for the hard parts of a long task; "" = none. Only the
+        one the app named to the user: a task on another provider has none."""
+        planner = provider or self.cfg.provider
+        if not self.cfg.thinker.strip() or scripted(planner) or planner != self.cfg.provider:
+            return ""
+        return spec_for(planner, "" if self.cfg.thinker.strip() == "auto" else self.cfg.thinker)
+
+    def thinker(self, provider=None):
+        spec = self.thinker_spec(provider)
+        try:
+            return Thinker(get_provider(spec, self.cfg)) if spec else None
+        except Exception as exc:  # no key for it: the task runs without
+            log(f"no thinking model: {type(exc).__name__}")
+            return None
+
     def file_maker(self, spec):
         """Writes files the planner asks for; None unless the app gave a folder."""
         if not self.cfg.files_dir.strip():
@@ -1135,7 +1153,9 @@ class Session:
             gate=WireGate(self, decision),
             printer=lambda _: None,
             pointer=None if guide else self.pointer() or self.native_pointer(provider or cfg.provider),  # the pointer lane clicks: never in Guide
-            files=self.file_maker(provider or cfg.provider) if planning and not guide else None,
+            files=self.file_maker(self.thinker_spec(provider) or provider or cfg.provider) if planning and not guide else None,
+            reader=self.window_text if planning and not guide and "ax.text" in self.capabilities else None,
+            thinker=self.thinker(provider) if planning and not guide else None,
             elements=self.elements if self.element_tables else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
@@ -1850,6 +1870,13 @@ class Session:
         if self.frame_guard is not None:
             self.frame_guard.learn(self.ax_frame, self.ax_windows)
         return [e for e in reply.get("elements", []) if isinstance(e, dict)]
+
+    async def window_text(self) -> str:
+        """All the text of the front window of the app in use (`ax.text`)."""
+        key = "ax_" + uuid.uuid4().hex
+        reply = await self.request(key, "ax.query", 10.0, query_id=key, text=True)
+        text = reply.get("text") if reply else None
+        return text if isinstance(text, str) else ""
 
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard

@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>Prueba</title>
+<style>
+body { font: 16px/1.5 "Segoe UI", sans-serif; margin: 24px; max-width: 860px; color: #222; }
+label { display: block; margin: 10px 0; }
+input, select, textarea, button { font: inherit; padding: 6px 10px; }
+table { border-collapse: collapse; width: 100%; }
+td, th { border: 1px solid #ccc; padding: 5px 9px; text-align: left; }
+.err { color: #b00020; }
+.card { border: 1px solid #ccc; border-radius: 8px; padding: 12px; display: inline-block; width: 240px; margin: 6px; vertical-align: top; }
+[role=tab][aria-selected=true] { background: #246; color: #fff; }
+li { margin: 6px 0; }
+</style></head><body><main id="m"></main>
+<script>
+const m = document.getElementById('m');
+const task = new URLSearchParams(location.search).get('t');
+const S = { task, search: location.search };
+const save = () => fetch('/state', { method: 'POST', body: JSON.stringify(S) });
+const $ = s => m.querySelector(s), $$ = s => [...m.querySelectorAll(s)];
+// The runner says which page is wanted: nobody has to touch the address bar.
+setInterval(async () => {
+  const c = await (await fetch('/current')).text();
+  if (c !== location.search) location.replace('/' + c);
+}, 400);
+
+const V = {
+  form() {
+    m.innerHTML = `<h1>Contacto</h1><form>
+      <label>Nombre <input name="nombre"></label>
+      <label>Correo <input name="correo" type="email"></label>
+      <label>Teléfono <input name="telefono"></label>
+      <label>País <select name="pais"><option value="">Elige…</option><option>Argentina</option><option>Brasil</option><option>Chile</option><option>México</option><option>Uruguay</option></select></label>
+      <fieldset><legend>Motivo</legend>
+        <label><input type="radio" name="motivo" value="Consulta"> Consulta</label>
+        <label><input type="radio" name="motivo" value="Reclamo"> Reclamo</label>
+        <label><input type="radio" name="motivo" value="Otro"> Otro</label></fieldset>
+      <label>Mensaje <textarea name="mensaje" rows="3" cols="40"></textarea></label>
+      <label><input type="checkbox" name="boletin" value="si"> Recibir el boletín</label>
+      <button>Enviar</button></form><p id="o" role="status"></p>`;
+    $('form').onsubmit = e => {
+      e.preventDefault();
+      S.sent = Object.fromEntries(new FormData(e.target));
+      S.n = (S.n || 0) + 1; save();
+      $('#o').textContent = 'Mensaje recibido. Gracias.';
+    };
+  },
+  validar() {
+    m.innerHTML = `<h1>Crear perfil</h1><form>
+      <label>Usuario <input name="usuario"></label><label>Teléfono <input name="telefono"></label>
+      <label>Código postal <input name="cp"></label><button>Guardar</button></form><p id="o" class="err" role="alert"></p>`;
+    $('form').onsubmit = e => {
+      e.preventDefault();
+      const d = Object.fromEntries(new FormData(e.target));
+      let r = '';
+      if (!/^\+\d{1,3} \d{8,}$/.test(d.telefono)) r = 'Teléfono no válido: escribe el código de país, un espacio y el número sin guiones ni espacios (ej. +34 612345678).';
+      else if (!/^[A-Z]\d{4}$/.test(d.cp)) r = 'Código postal no válido: una letra mayúscula y cuatro números.';
+      S.tries = (S.tries || 0) + 1;
+      if (!r) S.saved = d;
+      save();
+      $('#o').textContent = r || 'Perfil guardado.';
+    };
+  },
+  tabla() {
+    const c = ['Ana Ruiz', 'Luis Peña', 'Marta Gil', 'Iván Soto', 'Eva Mora', 'Raúl Díaz', 'Nora Vega'];
+    let r = '';
+    for (let i = 0; i < 60; i++) r += `<tr><td>${4100 + i * 7}</td><td>${c[(i * 5) % 7]}</td><td>${['Pendiente', 'Enviado', 'Entregado'][(i * 2) % 3]}</td><td>$${((i * 137) % 900 + 45).toFixed(2)}</td></tr>`;
+    m.innerHTML = `<h1>Pedidos</h1><table><tr><th>Pedido</th><th>Cliente</th><th>Estado</th><th>Total</th></tr>${r}</table>`;
+  },
+  asistente() {
+    const d = { adultos: 1 };
+    let i = 0;
+    const city = ['Bogotá', 'Lima', 'Quito'].map(x => `<option>${x}</option>`).join('');
+    const pages = [
+      () => `<h2>Paso 1 de 3: viaje</h2><label>Origen <select id="origen">${city}</select></label><label>Destino <select id="destino">${city}</select></label>`,
+      () => `<h2>Paso 2 de 3: pasajeros</h2><p>Adultos: <button id="menos" aria-label="Quitar adulto">−</button> <b id="ad">${d.adultos}</b> <button id="mas" aria-label="Agregar adulto">+</button></p><label><input type="checkbox" id="maleta"> Maleta facturada</label>`,
+      () => `<h2>Paso 3 de 3: resumen</h2><p>${d.origen} a ${d.destino}, ${d.adultos} adultos, maleta: ${d.maleta ? 'sí' : 'no'}</p>`,
+    ];
+    const draw = () => {
+      m.innerHTML = '<h1>Reserva</h1>' + pages[i]() + `<p>${i ? '<button id="atras">Atrás</button> ' : ''}<button id="sig">${i < 2 ? 'Siguiente' : 'Confirmar reserva'}</button></p>`;
+      if (i === 1) {
+        $('#mas').onclick = () => { $('#ad').textContent = ++d.adultos; };
+        $('#menos').onclick = () => { if (d.adultos > 1) $('#ad').textContent = --d.adultos; };
+      }
+      if (i) $('#atras').onclick = () => { i--; draw(); };
+      $('#sig').onclick = () => {
+        if (i === 0) { d.origen = $('#origen').value; d.destino = $('#destino').value; }
+        if (i === 1) d.maleta = $('#maleta').checked;
+        if (i === 2) { S.confirmed = { ...d }; save(); m.innerHTML = '<h1>Reserva confirmada</h1>'; return; }
+        i++; draw();
+      };
+    };
+    draw();
+  },
+  tareas() {
+    S.items = [{ t: 'Pagar la luz', d: false }, { t: 'Llamar al banco', d: false }, { t: 'Regar las plantas', d: false }];
+    const draw = () => {
+      m.innerHTML = `<h1>Tareas</h1><form><label>Nueva tarea <input id="n"></label><button>Agregar</button></form><ul></ul>`;
+      S.items.forEach((x, i) => {
+        const li = document.createElement('li'), lab = document.createElement('label'), box = document.createElement('input'), del = document.createElement('button');
+        lab.style.display = 'inline'; box.type = 'checkbox'; box.checked = x.d;
+        box.onchange = () => { x.d = box.checked; save(); };
+        lab.append(box, ' ' + x.t);
+        del.textContent = 'Borrar'; del.setAttribute('aria-label', 'Borrar ' + x.t);
+        del.onclick = () => { S.items = S.items.filter((_, k) => k !== i); draw(); };
+        li.append(lab, ' ', del); $('ul').append(li);
+      });
+      $('form').onsubmit = e => { e.preventDefault(); const v = $('#n').value.trim(); if (v) S.items.push({ t: v, d: false }); draw(); };
+      save();
+    };
+    draw();
+  },
+  tienda() {
+    const P = [['Mochila Norte', 'azul', 48], ['Mochila Río', 'roja', 29], ['Mochila Lago', 'azul', 35], ['Mochila Sur', 'verde', 31], ['Mochila Mar', 'azul', 41], ['Mochila Sol', 'roja', 52]];
+    S.cart = [];
+    let f = '';
+    const draw = () => {
+      m.innerHTML = `<h1>Tienda</h1><label>Color <select id="f"><option value="">Todos</option><option value="azul">Azul</option><option value="roja">Rojo</option><option value="verde">Verde</option></select></label><div>` +
+        P.filter(p => !f || p[1] === f).map(p => `<div class="card"><h3>${p[0]}</h3><p>Color: ${p[1]}<br>$${p[2]}</p><label>Cantidad <input type="number" min="1" value="1" style="width:60px" aria-label="Cantidad de ${p[0]}"></label><button data-p="${p[0]}">Agregar ${p[0]} al carrito</button></div>`).join('') +
+        `</div><p>Carrito: ${S.cart.map(c => c.q + ' × ' + c.p).join(', ') || 'vacío'}</p>`;
+      $('#f').value = f;
+      $('#f').onchange = e => { f = e.target.value; draw(); };
+      $$('[data-p]').forEach(b => { b.onclick = () => { S.cart.push({ p: b.dataset.p, q: +b.parentElement.querySelector('input').value }); draw(); }; });
+      save();
+    };
+    draw();
+  },
+  paginas() {
+    const N = ['Acuña', 'Bravo', 'Cano', 'Duarte', 'Espino', 'Franco', 'Garza', 'Haro', 'Ibarra', 'Juárez', 'Lara', 'Meza', 'Nava', 'Olmos', 'Pardo', 'Quiroz', 'Rosas', 'Salas', 'Tapia', 'Urrutia'];
+    let g = 0;
+    S.sel = [];
+    const draw = () => {
+      m.innerHTML = `<h1>Empleados</h1><table><tr><th>Apellido</th><th>Extensión</th><th>Acción</th></tr>` +
+        N.slice(g * 5, g * 5 + 5).map((n, i) => `<tr><td>${n}</td><td>${2000 + (g * 5 + i) * 37}</td><td><button data-n="${n}">Archivar ${n}</button></td></tr>`).join('') +
+        `</table><p><button id="a" ${g ? '' : 'disabled'}>Anterior</button> Página ${g + 1} de 4 <button id="s" ${g < 3 ? '' : 'disabled'}>Siguiente</button></p><p>Archivados: ${S.sel.join(', ') || 'ninguno'}</p>`;
+      $('#a').onclick = () => { g--; draw(); };
+      $('#s').onclick = () => { g++; draw(); };
+      $$('[data-n]').forEach(b => { b.onclick = () => { S.sel.push(b.dataset.n); draw(); }; });
+      save();
+    };
+    draw();
+  },
+  oficina() {
+    const C = ['Ana Ruiz', 'Luis Peña', 'Marta Gil', 'Iván Soto', 'Eva Mora'];
+    const O = [];
+    for (let i = 0; i < 48; i++) O.push({ id: 7001 + i * 3, c: C[(i * 3 + (i >> 2)) % 5], e: ['Pendiente', 'Pagado', 'Anulado', 'Pendiente'][(i * 5 + (i >> 3)) % 4], t: (i * 83) % 410 + 20 });
+    const D = Object.fromEntries(C.map((c, i) => [c, { nif: 'BCDFG'[i] + (4410 + i * 137), plan: ['Oro', 'Plata', 'Básico', 'Oro', 'Plata'][i] }]));
+    S.facturas = []; S.intentos = 0; S.O = O; S.D = D;
+    let v = 'Pedidos', g = 0, who = '';
+    const draw = () => {
+      let b = '';
+      if (v === 'Pedidos') b = `<table><tr><th>Pedido</th><th>Cliente</th><th>Estado</th><th>Importe</th></tr>${O.slice(g * 12, g * 12 + 12).map(o => `<tr><td>${o.id}</td><td>${o.c}</td><td>${o.e}</td><td>${o.t} €</td></tr>`).join('')}</table><p><button id="a" ${g ? '' : 'disabled'}>Anterior</button> Página ${g + 1} de 4 <button id="s" ${g < 3 ? '' : 'disabled'}>Siguiente</button></p>`;
+      if (v === 'Clientes') b = `<p>Descuento por plan: Oro 10 %, Plata 5 %, Básico sin descuento.</p>${C.map(c => `<button data-c="${c}">Ver ${c}</button> `).join('')}<p id="f">${who ? `${who}: código fiscal ${D[who].nif}, plan ${D[who].plan}` : 'Elige un cliente.'}</p>`;
+      if (v === 'Facturas') b = `<form><label>Cliente <select name="c"><option value="">Elige…</option>${C.map(c => `<option>${c}</option>`).join('')}</select></label><label>Código fiscal <input name="nif"></label><label>Total con descuento <input name="total"></label><button>Emitir factura</button></form><p id="r" role="status"></p><p>Emitidas: ${S.facturas.map(f => f.c).join(', ') || 'ninguna'}</p>`;
+      m.innerHTML = `<h1>Oficina</h1><nav>${['Pedidos', 'Clientes', 'Facturas'].map(x => `<button data-v="${x}">${x}</button>`).join(' ')}</nav><h2>${v}</h2>${b}`;
+      $$('[data-v]').forEach(x => { x.onclick = () => { v = x.dataset.v; draw(); }; });
+      $$('[data-c]').forEach(x => { x.onclick = () => { who = x.dataset.c; draw(); }; });
+      if ($('#a')) { $('#a').onclick = () => { g--; draw(); }; $('#s').onclick = () => { g++; draw(); }; }
+      if ($('form')) $('form').onsubmit = e => {
+        e.preventDefault(); S.intentos++;
+        const d = Object.fromEntries(new FormData(e.target));
+        const bad = !d.c ? 'Elige un cliente.' : d.nif !== D[d.c].nif ? 'El código fiscal no es el de ese cliente.' : !/^\d+,\d{2}$/.test(d.total) ? 'Total no válido: usa coma y dos decimales, sin símbolo (ej. 120,50).' : '';
+        if (!bad) { S.facturas.push(d); draw(); }
+        $('#r').textContent = bad || `Factura de ${d.c} emitida.`; save();
+      };
+      save();
+    };
+    draw();
+  },
+  ajustes() {
+    const T = { General: ['Modo oscuro', 'Sonidos'], Privacidad: ['Compartir estadísticas', 'Mostrar mi estado'], Avisos: ['Avisos por correo', 'Resumen semanal'] };
+    S.o = { 'Modo oscuro': false, 'Sonidos': true, 'Compartir estadísticas': true, 'Mostrar mi estado': true, 'Avisos por correo': true, 'Resumen semanal': false };
+    S.saved = null;
+    let t = 'General';
+    const draw = () => {
+      m.innerHTML = `<h1>Ajustes</h1><nav role="tablist">${Object.keys(T).map(k => `<button role="tab" aria-selected="${k === t}">${k}</button>`).join(' ')}</nav>` +
+        T[t].map(o => `<label><input type="checkbox" data-o="${o}" ${S.o[o] ? 'checked' : ''}> ${o}</label>`).join('') +
+        `<button id="g">Guardar cambios</button><p id="r" role="status"></p>`;
+      $$('[role=tab]').forEach(b => { b.onclick = () => { t = b.textContent; draw(); }; });
+      $$('[data-o]').forEach(c => { c.onchange = () => { S.o[c.dataset.o] = c.checked; }; });
+      $('#g').onclick = () => { S.saved = { ...S.o }; save(); $('#r').textContent = 'Cambios guardados.'; };
+    };
+    draw();
+  },
+};
+V.taller = () => {
+  document.head.insertAdjacentHTML('beforeend', `<style>body{margin:0;padding:0;max-width:none;background:#eef2ee;color:#17302a}#t{display:flex;min-height:100vh}#t aside{background:#17453b;color:#fff;width:190px;padding:20px}#t aside h1{font-size:22px;margin:0 0 18px}#t aside button{display:block;width:100%;margin:6px 0;padding:10px;border:0;border-radius:8px;background:transparent;color:#dfeee8;text-align:left;font:inherit}#t aside button[aria-current=page]{background:#f2b33d;color:#17302a}#t section{padding:24px;flex:1}#t .c{background:#fff;border-radius:12px;padding:12px 16px;margin:10px 0;display:flex;gap:14px;align-items:center}#t .c b{min-width:130px}#t .e{border-radius:20px;padding:3px 10px;background:#d9e5df}#t label{display:block;margin:10px 0}</style>`);
+  const L = [{ n: 1, c: 'Bici roja', f: 'Frenos', p: 45, e: 'Recibida' }, { n: 2, c: 'Patinete', f: 'Batería', p: 120, e: 'En curso' }, { n: 3, c: 'Bici plegable', f: 'Cadena', p: 30, e: 'Lista' }];
+  const E = ['Recibida', 'En curso', 'Lista', 'Entregada'];
+  let v = 'Órdenes', filtro = 'Todas', msg = '';
+  const draw = () => {
+    let b = '';
+    if (v === 'Órdenes') {
+      const R = L.filter(o => filtro === 'Todas' || o.e === filtro);
+      b = `<label>Estado <select id="fi">${['Todas', ...E].map(x => `<option ${x === filtro ? 'selected' : ''}>${x}</option>`).join('')}</select></label>`
+        + (R.map(o => `<div class="c"><b>#${o.n} ${o.c}</b><span>${o.f}</span><span>${o.p.toFixed(2)} €</span><span class="e">${o.e}</span>${o.e === 'Entregada' ? '' : `<button data-n="${o.n}">Avanzar #${o.n}</button>`}</div>`).join('') || '<p>No hay órdenes en este estado.</p>')
+        + `<p>${R.length} órdenes</p>`;
+    }
+    if (v === 'Nueva') b = `<form><label>Vehículo <input name="c"></label><label>Avería <input name="f"></label><label>Presupuesto <input name="p"></label><button>Crear orden</button><p id="r" role="status">${msg}</p></form>`;
+    if (v === 'Resumen') {
+      const sum = R => R.reduce((a, o) => a + o.p, 0).toFixed(2) + ' €';
+      b = E.map(x => `<div class="c"><b>${x}</b><span>${L.filter(o => o.e === x).length}</span></div>`).join('')
+        + `<div class="c"><b>Cobrado</b><span>${sum(L.filter(o => o.e === 'Entregada'))}</span></div><div class="c"><b>Por cobrar</b><span>${sum(L.filter(o => o.e !== 'Entregada'))}</span></div>`;
+    }
+    m.innerHTML = `<div id="t"><aside><h1>Taller Rueda</h1>${['Órdenes', 'Nueva', 'Resumen'].map(x => `<button data-v="${x}" ${x === v ? 'aria-current="page"' : ''}>${x}</button>`).join('')}</aside><section><h2>${v}</h2>${b}</section></div>`;
+    msg = '';
+    $$('[data-v]').forEach(x => { x.onclick = () => { v = x.dataset.v; draw(); }; });
+    if ($('#fi')) $('#fi').onchange = e => { filtro = e.target.value; draw(); };
+    $$('[data-n]').forEach(x => { x.onclick = () => { const o = L.find(q => q.n == x.dataset.n); o.e = E[E.indexOf(o.e) + 1]; draw(); }; });
+    if ($('form')) $('form').onsubmit = e => {
+      e.preventDefault();
+      const d = Object.fromEntries(new FormData(e.target)), p = Number(d.p.replace(',', '.'));
+      const bad = !d.c.trim() ? 'Escribe el vehículo.' : !d.f.trim() ? 'Escribe la avería.' : !(p > 0) ? 'El presupuesto debe ser mayor que 0.' : '';
+      if (bad) { $('#r').textContent = bad; return; }
+      const n = L.length + 1;
+      L.push({ n, c: d.c.trim(), f: d.f.trim(), p, e: 'Recibida' });
+      msg = `Orden #${n} creada.`; draw();
+    };
+    S.L = L; save();
+  };
+  draw();
+};
+V.incidencias = () => {
+  document.head.insertAdjacentHTML('beforeend', `<style>#ac{position:relative;display:inline-block}#ops{position:absolute;z-index:5;background:#fff;border:1px solid #999;width:260px;list-style:none;margin:0;padding:0}#ops li{padding:7px 10px;margin:0;cursor:pointer}#ops li:hover{background:#def}#cal{border:1px solid #999;display:inline-block;padding:8px;background:#fff}#cal .g{display:grid;grid-template-columns:repeat(7,38px)}#cal .g span{padding:7px;text-align:center;cursor:pointer}#cal .g span:hover{background:#def}#ed{border:1px solid #999;min-height:70px;padding:8px;width:560px}#rl{height:170px;overflow:auto;border:1px solid #999;width:420px}#rl div{padding:8px;border-bottom:1px solid #eee;display:flex;justify-content:space-between}.col{display:inline-block;vertical-align:top;width:240px;min-height:170px;background:#eef;margin-right:10px;padding:10px}.tk{background:#fff;border:1px solid #99a;padding:10px;cursor:grab}#ov{position:fixed;inset:0;background:#0007;display:grid;place-items:center}#ov>div{background:#fff;padding:22px;border-radius:10px}iframe{border:1px solid #999;width:560px;height:110px;display:block}</style>`);
+  const P = 'Lucía Ferrer,Lucía Fernández,Lucas Ferro,Lucio Ferraz,Luis Peña,Ana Ruiz,Marta Gil,Iván Soto,Eva Mora,Lucía Ferreyra'.split(',');
+  const MES = 'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre'.split(' ');
+  const F = S.F = { asignado: '', fecha: '', prioridad: 50, desc: '', archivo: '', acepta: '', zona: '', repuestos: [] }; S.tarjetas = []; S.avisos = 0;
+  let y = 2026, mo = 11, tmr;
+  m.innerHTML = `<h1>Incidencias</h1><section id="f"><p>Responsable <span id="ac"><input id="as" placeholder="Escribe un nombre" autocomplete="off"><ul id="ops" hidden></ul></span></p>
+  <p>Fecha límite <button id="fe" type="button">Elegir fecha</button></p><div id="cal" hidden></div>
+  <p><label>Prioridad <input id="pr" type="range" min="0" max="100" step="5" value="50"> <output id="po">50</output></label></p>
+  <p>Descripción <button type="button" id="bo"><b>N</b></button> <button type="button" id="li">Lista</button></p><div id="ed" contenteditable="true" role="textbox" aria-label="Descripción"></div>
+  <p><label>Adjunto <input id="ar" type="file"></label></p>
+  <p>Condiciones</p><iframe id="if" title="Condiciones"></iframe>
+  <p>Repuestos</p><div id="rl" tabindex="0"></div><p><button id="gu">Guardar incidencia</button> <span id="er" class="err" role="alert"></span></p></section>
+  <h2>Tablero</h2><div id="tb"></div>`;
+  const q = s => document.querySelector(s);
+  q('#as').oninput = e => { F.asignado = ''; clearTimeout(tmr); tmr = setTimeout(() => { const t = e.target.value.toLowerCase(); const R = t.length < 2 ? [] : P.filter(p => p.toLowerCase().includes(t)); q('#ops').hidden = !R.length; q('#ops').innerHTML = R.map(p => `<li>${p}</li>`).join(''); q('#ops').querySelectorAll('li').forEach(l => l.onmousedown = ev => { ev.preventDefault(); q('#as').value = F.asignado = l.textContent; q('#ops').hidden = true; save(); }); save(); }, 450); };
+  const cal = () => { const n = new Date(y, mo + 1, 0).getDate(), h = (new Date(y, mo, 1).getDay() + 6) % 7; q('#cal').innerHTML = `<div><button type="button" id="pm">‹</button> ${MES[mo]} ${y} <button type="button" id="nm">›</button></div><div class="g">${'LMXJVSD'.split('').map(d => `<b style="text-align:center">${d}</b>`).join('')}${'<i></i>'.repeat(h)}${Array.from({ length: n }, (_, i) => `<span>${i + 1}</span>`).join('')}</div>`;
+    q('#pm').onclick = () => { if (--mo < 0) { mo = 11; y--; } cal(); }; q('#nm').onclick = () => { if (++mo > 11) { mo = 0; y++; } cal(); };
+    q('#cal').querySelectorAll('.g span').forEach(s => s.onclick = () => { F.fecha = `${s.textContent}/${mo + 1}/${y}`; q('#fe').textContent = F.fecha; q('#cal').hidden = true; save(); }); };
+  q('#fe').onclick = () => { q('#cal').hidden = !q('#cal').hidden; cal(); };
+  q('#pr').oninput = e => { F.prioridad = +e.target.value; q('#po').textContent = e.target.value; save(); };
+  q('#bo').onmousedown = e => { e.preventDefault(); document.execCommand('bold'); }; q('#li').onmousedown = e => { e.preventDefault(); document.execCommand('insertUnorderedList'); };
+  q('#ed').oninput = () => { F.desc = q('#ed').innerHTML; save(); };
+  q('#ar').onchange = e => { F.archivo = e.target.files[0]?.name || ''; save(); };
+  q('#if').srcdoc = `<body style="font:16px Segoe UI"><label>Zona <select id="z"><option value="">Elige…</option><option>Norte</option><option>Sur</option><option>Centro</option></select></label> <label><input type="checkbox" id="c"> Acepto las condiciones</label><script>const p=()=>parent.postMessage({z:z.value,c:c.checked},'*');z.onchange=p;c.onchange=p<\/script></body>`;
+  addEventListener('message', e => { F.zona = e.data.z; F.acepta = e.data.c; save(); });
+  let k = 0; const more = () => { for (let i = 0; i < 20 && k < 240; i++) { k++; const d = document.createElement('div'), id = `R-${String(k).padStart(3, '0')}`; d.innerHTML = `<span>${id} ${['Filtro', 'Correa', 'Válvula', 'Junta'][k % 4]}</span><button type="button">Añadir</button>`; d.lastChild.onclick = () => { F.repuestos.push(id); d.lastChild.textContent = 'Añadido'; save(); }; q('#rl').append(d); } };
+  more(); q('#rl').onscroll = e => { const r = e.target; if (r.scrollTop + r.clientHeight > r.scrollHeight - 40) setTimeout(more, 250); };
+  const tab = () => { q('#tb').innerHTML = ['Nuevas', 'En curso', 'Hechas'].map(c => `<div class="col" data-c="${c}"><b>${c}</b>${S.tarjetas.filter(t => t.col === c).map(t => `<div class="tk" draggable="true" data-i="${t.i}">#${t.i} ${t.asignado}<br>${t.fecha}</div>`).join('')}</div>`).join('');
+    q('#tb').querySelectorAll('.tk').forEach(t => t.ondragstart = e => e.dataTransfer.setData('text', t.dataset.i));
+    q('#tb').querySelectorAll('.col').forEach(c => { c.ondragover = e => e.preventDefault(); c.ondrop = e => { e.preventDefault(); const t = S.tarjetas.find(t => t.i == e.dataTransfer.getData('text')); if (t) { t.col = c.dataset.c; tab(); save(); } }; }); };
+  if (location.search.includes('card')) S.tarjetas.push({ i: 1, asignado: 'Prueba', fecha: '1/1/2027', col: 'Nuevas' });
+  tab();
+  if (location.search.includes('card')) { const L = document.createElement('p'); L.style.cssText = 'position:fixed;top:0;left:0;margin:0;background:#ff0;font-size:14px;width:900px;z-index:99'; document.body.append(L); for (const n of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'dragstart', 'dragend', 'drop']) addEventListener(n, e => { L.textContent = 'EV ' + (L.textContent.slice(3) + ` ${n.replace('pointer', 'p')}:${e.target.className || e.target.tagName}@${Math.round(e.clientX)},${Math.round(e.clientY)}/${e.buttons}`).slice(-600); }, true); }
+  if (location.search.includes('puntero')) { q('#tb').addEventListener('pointerdown', e => { const k = e.target.closest('.tk'); if (!k) return; k.draggable = false; let m = 0; const mv = () => m++; const up = ev => { removeEventListener('pointermove', mv); const c = document.elementsFromPoint(ev.clientX, ev.clientY).find(x => x.classList.contains('col')); if (m > 0 && c) { S.tarjetas[0].col = c.dataset.c; tab(); save(); } }; addEventListener('pointermove', mv); addEventListener('pointerup', up, { once: true }); }); }
+  q('#gu').onclick = () => { const f = !F.asignado ? 'Elige un responsable de la lista.' : !F.fecha ? 'Falta la fecha.' : !F.desc ? 'Falta la descripción.' : !F.archivo ? 'Falta el adjunto.' : !F.zona || !F.acepta ? 'Faltan la zona o las condiciones.' : ''; q('#er').textContent = f; if (f) { S.avisos++; save(); return; }
+    document.body.insertAdjacentHTML('beforeend', `<div id="ov" role="dialog" aria-modal="true" aria-label="Confirmar"><div><p>¿Guardar la incidencia para ${F.asignado}?</p><button id="no">Cancelar</button> <button id="si">Guardar</button></div></div>`);
+    q('#no').onclick = () => q('#ov').remove(); q('#si').onclick = () => { q('#ov').remove(); S.tarjetas.push({ ...F, i: S.tarjetas.length + 1, col: 'Nuevas' }); tab(); save(); }; };
+};
+V.flujo = () => {
+  const R = [['Norte', 1240, 980], ['Sur', 860, 910], ['Este', 1530, 1120], ['Oeste', 640, 700]];
+  S.laminas = []; S.correos = []; let v = 'Informe', msg = '';
+  const draw = () => {
+    m.innerHTML = `<h1>Portal</h1><nav>${['Informe', 'Presentación', 'Correo'].map(x => `<button data-v="${x}">${x}</button>`).join(' ')}</nav><h2>${v}</h2>` + ({
+      Informe: `<p>Ventas por zona, en euros.</p><table><tr><th>Zona</th><th>Octubre</th><th>Noviembre</th></tr>${R.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`,
+      'Presentación': `${S.laminas.map((l, i) => `<div class="card"><b>${i + 1}. ${l.titulo}</b><p>${l.texto.replace(/\n/g, '<br>')}</p></div>`).join('')}<form id="p"><label>Título <input name="titulo"></label><label>Texto <textarea name="texto" rows="3" cols="50"></textarea></label><button>Añadir lámina</button></form>`,
+      Correo: `<form id="c"><label>Para <input name="para" type="email"></label><label>Asunto <input name="asunto"></label><label>Mensaje <textarea name="cuerpo" rows="4" cols="50"></textarea></label><button name="b" value="borrador">Guardar borrador</button></form>`,
+    })[v] + `<p id="r" role="status">${msg}</p>`; msg = '';
+    $$('[data-v]').forEach(x => { x.onclick = () => { v = x.dataset.v; draw(); }; });
+    if ($('#p')) $('#p').onsubmit = e => { e.preventDefault(); S.laminas.push(Object.fromEntries(new FormData(e.target))); msg = 'Lámina añadida.'; draw(); };
+    if ($('#c')) $('#c').onsubmit = e => { e.preventDefault(); S.correos.push(Object.fromEntries(new FormData(e.target))); msg = 'Borrador guardado.'; draw(); };
+    save();
+  };
+  draw();
+};
+V.video = () => {
+  // A timeline drawn on a canvas, as real editors do: nothing in it is a control the app can list.
+  const K = S.clips = [{ n: 'playa.mp4', a: 0, b: 12, ini: 0 }, { n: 'cena.mp4', a: 0, b: 8, ini: 12 }];
+  S.textos = []; S.musica = null; S.brillo = 50; S.export = 0;
+  const M = [['Verano suave', 'tranquila'], ['Pulso urbano', 'enérgica'], ['Piano lento', 'triste'], ['Olas', 'tranquila']];
+  const X = 40, PX = 36;
+  m.innerHTML = `<h1>Editor</h1><canvas id="v" width="320" height="120" style="background:#111"></canvas><canvas id="t" width="820" height="130" style="background:#222;display:block;margin:10px 0;touch-action:none"></canvas>
+    <p><label>Texto <input id="tx"></label><label>Segundo <input id="ts" type="number" min="0" max="20" value="0"></label><button id="ta">Añadir texto</button></p>
+    <p><label>Buscar música <input id="mb"></label><span id="ml"></span></p><p><label>Brillo <input id="br" type="range" min="0" max="100" value="50"></label> <button id="un">Deshacer</button> <button id="ex">Exportar</button></p><p id="r" role="status"></p>`;
+  const c = $('#t').getContext('2d'), H = []; let g = null;
+  const snap = () => H.push(JSON.stringify([K, S.textos, S.musica, S.brillo]));
+  const draw = () => {
+    c.clearRect(0, 0, 820, 130); c.font = '12px Segoe UI'; c.fillStyle = '#aaa';
+    for (let i = 0; i <= 20; i += 2) { c.fillText(i + 's', X + i * PX - 6, 14); c.fillRect(X + i * PX, 18, 1, 6); }
+    K.forEach((k, i) => { const x = X + k.ini * PX, w = (k.b - k.a) * PX; c.fillStyle = ['#3b82c4', '#8a5bc4'][i]; c.fillRect(x, 28, w, 40); c.fillStyle = '#fff'; c.fillRect(x, 28, 5, 40); c.fillRect(x + w - 5, 28, 5, 40); c.fillText(k.n + ' ' + (k.b - k.a).toFixed(1) + 's', x + 12, 52); });
+    S.textos.forEach(t => { c.fillStyle = '#e0a030'; c.fillRect(X + t.s * PX, 74, 90, 20); c.fillStyle = '#000'; c.fillText(t.t, X + t.s * PX + 4, 88); });
+    if (S.musica) { c.fillStyle = '#3aa06a'; c.fillRect(X, 100, 20 * PX, 20); c.fillStyle = '#fff'; c.fillText(S.musica, X + 6, 114); }
+    const v = $('#v').getContext('2d'); v.fillStyle = `hsl(205 60% ${20 + S.brillo * .5}%)`; v.fillRect(0, 0, 320, 120); save();
+  };
+  const find = () => { const q = $('#mb').value.toLowerCase(); $('#ml').innerHTML = q ? M.filter(x => x.join(' ').toLowerCase().includes(q)).map(x => `<button data-m="${x[0]}">Usar ${x[0]} (${x[1]})</button> `).join('') : ''; $$('[data-m]').forEach(b => b.onclick = () => { snap(); S.musica = b.dataset.m; draw(); }); };
+  $('#mb').oninput = find;
+  $('#t').onpointerdown = e => { const x = e.offsetX, y = e.offsetY; if (y < 28 || y > 68) return; K.forEach((k, i) => { const l = X + k.ini * PX, r = l + (k.b - k.a) * PX; if (x > l && x <= r && r - x < 10) g = [i, 'b']; else if (x >= l && x < r && x - l < 10) g = [i, 'a']; }); if (g) { snap(); $('#t').setPointerCapture(e.pointerId); } };
+  $('#t').onpointermove = e => { if (!g) return; const k = K[g[0]], s = Math.round((e.offsetX - X) / PX * 2) / 2; if (g[1] === 'b') k.b = Math.max(k.a + .5, k.a + s - k.ini); else { const d = Math.min(s - k.ini, k.b - k.a - .5); k.a = Math.max(0, k.a + d); k.ini += d; } draw(); };
+  $('#t').onpointerup = () => { g = null; };
+  $('#ta').onclick = () => { snap(); S.textos.push({ t: $('#tx').value, s: +$('#ts').value }); draw(); };
+  $('#br').onchange = e => { snap(); S.brillo = +e.target.value; draw(); };
+  $('#un').onclick = () => { const h = H.pop(); if (h) { const [k, t, mu, b] = JSON.parse(h); K.splice(0, 9, ...k); S.textos = t; S.musica = mu; S.brillo = b; $('#br').value = b; draw(); } };
+  $('#ex').onclick = () => { S.export++; $('#r').textContent = 'Vídeo exportado.'; save(); };
+  draw();
+};
+if (V[task]) V[task](); else m.innerHTML = '<h1>Listo</h1>';
+save();
+</script></body></html>

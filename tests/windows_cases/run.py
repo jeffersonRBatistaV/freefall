@@ -341,7 +341,7 @@ def one(name: str) -> tuple[bool, str]:
             shutil.rmtree(box, ignore_errors=True)
 
 
-def on_hidden_desktop() -> int:
+def on_hidden_desktop(script: Path = Path(__file__).resolve(), args: list[str] | None = None) -> int:
     """This script again, on a desktop of its own."""
     import win32con
     import win32event
@@ -353,7 +353,7 @@ def on_hidden_desktop() -> int:
     out = Path(tempfile.mkdtemp(prefix="freefall-cases-")) / "out.txt"
     how = win32process.STARTUPINFO()
     how.lpDesktop = "WinSta0\\" + name
-    line = subprocess.list2cmdline([sys.executable, str(Path(__file__).resolve()), "--here", str(out), *sys.argv[1:]])
+    line = subprocess.list2cmdline([sys.executable, str(script), "--here", str(out), *(sys.argv[1:] if args is None else args)])
     process, thread, _, _ = win32process.CreateProcess(None, line, None, None, False, win32con.CREATE_NO_WINDOW, None, None, how)
     win32event.WaitForSingleObject(process, win32event.INFINITE)
     print(out.read_text("utf-8"), end="")

@@ -250,8 +250,6 @@ select { height: 37px; }
 details > summary { cursor: pointer; }
 .panel > details { margin-top: 24px; color: var(--ink-2); }
 
-.looks { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-.looks img { height: 84px; max-width: 100%; border: 1px solid var(--rule); border-radius: 6px; object-fit: contain; }
 .clone-card { padding: 14px; border-radius: 12px; background: var(--sheet); }
 .clone-card p { margin: 0 0 10px; }
 .clone-card button + button { margin-left: 8px; }
@@ -277,7 +275,7 @@ details > summary { cursor: pointer; }
 
 /* ---- the same panel in a browser of this network (remote.js) ---- */
 
-.remote #open-settings, .remote #clone-app, .remote #talk, .remote .foot { display: none; }
+.remote #open-settings, .remote #talk, .remote .foot { display: none; }
 .remote .app { height: 100dvh; }
 .remote .bar { padding-top: max(8px, env(safe-area-inset-top)); }
 .remote .dock { padding-bottom: max(12px, env(safe-area-inset-bottom)); }

@@ -68,6 +68,7 @@ VERBS = {
     "file",
     "folder",
     "rename",
+    "read",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
@@ -427,6 +428,12 @@ def parse_line(
             return bad('file needs what it holds: file "index.html" "..."')
         return Command("file", {"name": fm.group(1).strip(), "text": what}, raw, index)
 
+    if verb == "read":
+        what = re.fullmatch(r'(?:"([^"]{1,120})")?', rest)
+        if what is None:
+            return bad('read takes nothing or a word to look for: read "Ana Ruiz"') if verb_word.islower() and '"' in rest else None
+        return Command("read", {"text": (what[1] or "").strip()}, raw, index)
+
     if verb in ("folder", "rename"):
         names = re.fullmatch(r'"([^"]{1,300})"' + (r'\s+(?:to\s+)?"([^"]{1,300})"' if verb == "rename" else ""), rest)
         if names is None:
@@ -688,6 +695,8 @@ class LineParser:
         return self._line(line) if line.strip() else []
 
     def _line(self, line: str) -> list[Parsed]:
+        # DeepSeek now and then closes a tool call it never opened.
+        line = re.sub(r"</?\s*｜+DSML｜+[^>]*>", "", line)
         stripped = line.strip()
         if stripped.startswith("```"):
             self.in_fence = not self.in_fence

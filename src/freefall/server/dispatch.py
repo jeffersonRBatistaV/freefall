@@ -802,6 +802,24 @@ class SessionBrain(Brain):
             return  # over a limit or not drawable on this client: no command id, the run goes on
         if self.skips_past_stroke_limit(cmd, timing, assessment):
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
+        if wrong := await self._doubts(cmd):
+            # Held back before it gets a command id, like a line too long to type.
+            self._not_run(cmd)
+            if assessment is not None:
+                assessment.cancel()
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "deny"
+            timing.extra["doubted"] = True
+            self.confirmed.append(f"{cmd.as_written} (held back: it was not right yet)")
+            self._finish_timing(timing)
+            self._done_summary = None
+            self._refused_turn = True
+            self.interrupt("command rejected")
+            self.feedback.append(
+                f"{cmd.as_written} was held back: a careful check of the work found this: {wrong} Nothing was sent. "
+                "Look at the evidence yourself, correct what is wrong, then press it."
+            )
+            return
         if self.refuses_long_type(cmd, timing, assessment):
             return  # too long for Windows Drive: no command id, the model splits it next turn
         if not s.local:

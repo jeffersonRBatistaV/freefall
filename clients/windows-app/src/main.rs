@@ -151,6 +151,7 @@ fn model_setup(s: &Settings) -> ModelSetup {
     ModelSetup {
         provider: s.provider.clone(),
         decider: s.decider.clone(),
+        thinker: s.thinker.clone(),
         stt: s.stt.clone(),
         stt_language: s.stt_language.clone(),
         live_words: s.live_words,
@@ -703,6 +704,7 @@ fn save_settings(app: AppHandle, state: State, settings: Settings, keys: BTreeMa
     *state.settings.lock().unwrap() = settings.clone();
     let model_changed = old.provider != settings.provider
         || old.decider != settings.decider
+        || old.thinker != settings.thinker
         || old.stt != settings.stt
         || old.stt_language != settings.stt_language
         || old.live_words != settings.live_words
@@ -1275,7 +1277,6 @@ fn quit(app: AppHandle) {
     let shared = app.state::<Shared>();
     shared.leaving.store(true, std::sync::atomic::Ordering::SeqCst);
     close_session(&shared);
-    clone::clone_stop(app.clone());
     shared.brain.lock().unwrap().take();
     app.exit(0);
 }
@@ -1682,7 +1683,6 @@ fn main() {
                 .build(),
         )
         .manage(shared)
-        .manage(clone::Building::default())
         .invoke_handler(tauri::generate_handler![
             snapshot,
             save_settings,
@@ -1715,9 +1715,6 @@ fn main() {
             hands_free,
             live_mode,
             speaking,
-            clone::clone_look,
-            clone::clone_start,
-            clone::clone_stop,
             clone::clone_open,
             quit
         ])
@@ -1761,21 +1758,6 @@ fn main() {
                                     }
                                 });
                             }
-                        } else if let Some(rest) = line.strip_prefix("/clone ") {
-                            // `/clone APP | what matters`: a look at the app, then the build.
-                            let (name, ask) = rest.split_once('|').unwrap_or((rest, ""));
-                            let (name, ask) = (name.trim().to_string(), ask.to_string());
-                            let h = h.clone();
-                            tauri::async_runtime::spawn(async move {
-                                let id = "test".to_string();
-                                let done = match clone::clone_look(id.clone(), name.clone()).await {
-                                    Ok(_) => clone::clone_start(h, id, name, String::new(), ask),
-                                    Err(e) => Err(e),
-                                };
-                                if let Err(e) = done {
-                                    eprintln!("clone: {e}");
-                                }
-                            });
                         } else if line == "/live" || line == "/live off" {
                             let _ = live_mode(h.clone(), line == "/live");
                         } else if line == "/stop" {

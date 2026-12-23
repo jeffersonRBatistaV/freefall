@@ -86,6 +86,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "keys",
         "key_envs",
         "decider",
+        "thinker",
         # Which other providers and deciders an MCP caller or a client may
         # pick (safety/egress.py).
         "allowed_providers",
@@ -287,6 +288,9 @@ class Config:
     # Where what is learned from the user's tasks and decisions is kept
     # (learned.py). The app names the folder; empty: nothing is learned.
     learn_dir: str = ""
+    # The model that thinks in long tasks (thinker.py): "vendor:model", "auto"
+    # (the planner's own with more effort) or empty: the planner works alone.
+    thinker: str = ""
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-live-1"

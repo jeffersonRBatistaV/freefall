@@ -43,7 +43,7 @@ let live = "off";         // Live mode: "off", "starting" or "on"
 function vendor(spec) { return (spec || "").split(":")[0]; }
 function neededKeys(s) {
   const out = [];
-  for (const spec of [s.provider, s.decider, s.stt]) {
+  for (const spec of [s.provider, s.decider, s.thinker || "", s.stt]) {
     const k = KEY_OF[vendor(spec)];
     if (k && !out.includes(k)) out.push(k);
   }
@@ -574,7 +574,7 @@ function showEmpty() {
     box.innerHTML = localStorage.getItem("chat:" + c.id) || "";
     for (const q of [...box.querySelectorAll(".request")].reverse()) {
       const text = q.textContent.trim();
-      if (text && !text.startsWith(t("cloneApp") + ":") && !asked.includes(text)) asked.push(text);
+      if (text && !asked.includes(text)) asked.push(text);
     }
     if (asked.length >= 3) break;
   }
@@ -649,7 +649,6 @@ async function sendText() {
   const box = $("text");
   const text = box.value.trim();
   if (!text) return;
-  if (!busy() && !REMOTE && CLONE_WORDS.test(text)) { box.value = ""; await cloneRequest(text); return; }
   box.value = "";
   menu(null, false);
   touchChat(text);
@@ -705,106 +704,6 @@ function liveState({ state, error }) {
   saveFeed();
 }
 
-// ---------- clone an app ----------
-
-// "clona la calculadora", "clone https://example.com": opens the clone sheet filled in.
-const CLONE_WORDS = /^(?:por favor,?\s+)?(?:clona(?:r|me|te)?|clóname|clone)\s+\S/i;
-const plainName = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-
-async function cloneRequest(text) {
-  const url = text.match(/https?:\/\/\S+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/\S*)?/i)?.[0] || "";
-  const apps = await call("list_apps").catch(() => []);
-  const words = plainName(text).split(/[^a-z0-9]+/).filter((w) => w.length > 3);
-  const app = url ? null : apps.find((a) => words.some((w) => plainName(`${a.name} ${a.title}`).includes(w)));
-  renderClone(apps, { url, app: app?.name || "", request: text });
-  showSheet(true);
-}
-
-function renderClone(apps, { url = "", app = "", request = "" } = {}) {
-  const root = $("sheet");
-  root.innerHTML = "";
-  const id = `c-${crypto.randomUUID().slice(0, 13)}`;
-  let looks = 0;
-  const from = el("select", {}, el("option", { value: "" }, t("cloneWeb")),
-    apps.map((a) => el("option", { value: a.name }, a.title ? `${appName(a.name)}: ${a.title.slice(0, 40)}` : appName(a.name))));
-  from.value = app || (url || !apps.length ? "" : apps[0].name);
-  const address = textInput(url, { placeholder: "https://" });
-  const name = textInput(app || (url ? url.replace(/^https?:\/\//, "").split("/")[0] : ""), { maxlength: 60 });
-  const ask = el("textarea", { rows: 2 });
-  ask.value = request;
-  const strip = el("div", { class: "looks" });
-  const appTitle = () => (apps.find((a) => a.name === from.value)?.title || from.value.replace(/\.exe$/i, "")).slice(0, 60);
-  if (app) name.value = appTitle();
-  const look = el("button", { class: "btn", type: "button" }, t("cloneLook"));
-  look.addEventListener("click", async () => {
-    look.disabled = true;
-    try {
-      const r = await call("clone_look", { id, appName: from.value });
-      looks = r.count;
-      strip.append(el("img", { src: r.picture, alt: `${from.value} ${r.count}` }));
-      if (!name.value) name.value = appTitle();
-    } catch { /* call() showed why */ }
-    look.disabled = looks >= 6;
-  });
-  const web = field(t("cloneUrl"), address, t("cloneUrlHelp"));
-  const shots = el("div", {}, look, el("p", { class: "small" }, t("cloneLookHelp")), strip);
-  const pick = () => { web.classList.toggle("hidden", !!from.value); shots.classList.toggle("hidden", !from.value); };
-  from.addEventListener("change", pick);
-  pick();
-  const vendorName = PROVIDER_NAMES[vendor(snap.settings.provider)] || snap.settings.provider;
-  const start = el("button", { class: "btn primary", type: "button" }, t("cloneStart"));
-  start.addEventListener("click", async () => {
-    const link = from.value ? "" : address.value.trim();
-    if (!link && !looks) { notice(t("cloneNeed")); return; }
-    start.disabled = true;
-    const title = name.value.trim() || from.value || link;
-    try {
-      await call("clone_start", { id, name: title, url: link, request: ask.value.trim() });
-    } catch { start.disabled = false; return; }
-    showSheet(false);
-    touchChat(`${t("cloneApp")}: ${title}`);
-    feed(el("div", { class: "request" }, `${t("cloneApp")}: ${title}`));
-    feed(el("div", { class: "clone-card", "data-clone": id }, el("p", {}, t("cloneStarting")),
-      el("button", { class: "btn", type: "button", "data-clone-stop": id }, t("stop"))));
-    saveFeed();
-  });
-  root.append(
-    el("h1", {}, t("cloneTitle")), el("p", {}, t("cloneIntro")),
-    field(t("cloneFrom"), from), web, shots,
-    field(t("cloneName"), name), field(t("cloneAsk"), ask, t("cloneAskHelp")),
-    el("p", { class: "small" }, t("cloneSends", { provider: vendorName })),
-    el("div", { class: "steps-nav" },
-      el("button", { class: "btn", type: "button", onclick: () => showSheet(false) }, t("cancel")), start),
-  );
-}
-
-// The card may be in another chat's saved feed: update it there too.
-function onClone(e) {
-  const update = (root) => {
-    const card = root.querySelector(`[data-clone="${e.id}"]`);
-    if (!card) return false;
-    const say = {
-      looking: t("cloneLooking"), writing: t("cloneWriting"), checking: t("cloneChecking"),
-      improving: t("cloneImproving", { n: e.round }),
-      done: t("cloneDone", { passed: e.passed, checks: e.checks }),
-      error: t("cloneFailed", { why: e.message || "" }),
-    }[e.step];
-    if (say) card.querySelector("p").textContent = say;
-    if (e.step === "done" || e.step === "error") card.querySelectorAll("button").forEach((b) => b.remove());
-    if (e.step === "done") {
-      card.append(el("button", { class: "btn primary", type: "button", "data-clone-open": e.id }, t("cloneOpen")),
-        el("button", { class: "btn", type: "button", "data-clone-folder": e.id }, t("cloneFolder")));
-    }
-    return true;
-  };
-  if (update($("feed"))) { saveFeed(); return; }
-  for (const c of chats) {
-    const box = document.createElement("div");
-    box.innerHTML = localStorage.getItem(`chat:${c.id}`) || "";
-    if (update(box)) { localStorage.setItem(`chat:${c.id}`, box.innerHTML); return; }
-  }
-}
-
 // Saved chats are HTML: their buttons work by what they carry.
 function onFeedClick(e) {
   const b = e.target.closest("button");
@@ -823,7 +722,6 @@ function onFeedClick(e) {
   }
   if (b.dataset.cloneOpen) call("clone_open", { id: b.dataset.cloneOpen, inFolder: false }).catch(() => {});
   else if (b.dataset.cloneFolder) call("clone_open", { id: b.dataset.cloneFolder, inFolder: true }).catch(() => {});
-  else if (b.dataset.cloneStop) call("clone_stop").catch(() => {});
 }
 
 // ---------- sheet: onboarding and settings ----------
@@ -864,8 +762,10 @@ const ROLE_VENDORS = {
   stt: ["openai", "gemini", "deepseek", "groq", "openai-compatible"],
 };
 // What each provider is best at for each role (shown first, marked).
+ROLE_VENDORS.thinker = ROLE_VENDORS.planner;
 const RECOMMENDED = {
   planner: { openai: "gpt-6-luna", anthropic: "claude-haiku-5-5", gemini: "gemini-3.1-flash-lite", openrouter: "anthropic/claude-haiku-5.5", deepseek: "deepseek-flash" },
+  thinker: { anthropic: "claude-opus-5-6", openrouter: "anthropic/claude-opus-5.6", deepseek: "deepseek-flash" },
   decider: { openai: "gpt-6-luna", gemini: "gemini-decision-2" },
   stt: { openai: "gpt-4o-mini-transcribe", gemini: "gemini-3.1-flash-lite", deepseek: "asr", groq: "whisper-large-v3-turbo" },
 };
@@ -892,7 +792,7 @@ function fetchModels(v) {
   return modelCache.get(id);
 }
 
-// role: planner | decider | stt. spec: "vendor:model", or "" (decider: the
+// role: planner | thinker | decider | stt. spec: "vendor:model", or "" (decider: the
 // offline check; stt: no voice). inlineKey: show the vendor's key field here
 // when it is not saved (the wizard); Settings has its own keys section.
 function modelPicker(role, spec, { inlineKey = false, onChange = () => {} } = {}) {
@@ -905,7 +805,7 @@ function modelPicker(role, spec, { inlineKey = false, onChange = () => {} } = {}
     effort = current.slice(at + 1).toLowerCase();
     current = current.slice(0, at);
   }
-  const none = role === "decider" ? t("deciderNone") : role === "stt" ? t("sttNone") : null;
+  const none = role === "thinker" ? t("thinkerNone") : role === "decider" ? t("deciderNone") : role === "stt" ? t("sttNone") : null;
   const vendorSel = el("select", { "aria-label": t("pickProvider") });
   if (none) vendorSel.append(el("option", { value: "" }, none));
   const vendors = [...ROLE_VENDORS[role]];
@@ -1098,6 +998,7 @@ function renderSettings(tab = 0) {
   const changed = () => renderKeys();
   const provider = modelPicker("planner", s.provider, { onChange: changed });
   const decider = modelPicker("decider", s.decider, { onChange: changed });
+  const thinker = modelPicker("thinker", s.thinker || "", { onChange: changed });
   const stt = modelPicker("stt", s.stt, { onChange: changed });
   const liveSel = el("select", {}, [["", t("liveNone")], ["gemini-live:gemini-live-1", "Gemini Live"], ["openai-realtime:gpt-realtime-2.1", t("liveOpenAI")]]
     .map(([v, name]) => el("option", { value: v }, name)));
@@ -1128,7 +1029,7 @@ function renderSettings(tab = 0) {
     // Typed, unsaved keys survive a re-render.
     const typed = collectKeys(keysBox);
     keysBox.innerHTML = "";
-    const names = neededKeys({ provider: provider.value(), decider: decider.value(), stt: stt.value() });
+    const names = neededKeys({ provider: provider.value(), decider: decider.value(), thinker: thinker.value(), stt: stt.value() });
     for (const k of names) {
       const f = keyInput(k);
       const input = f.querySelector("input");
@@ -1160,7 +1061,7 @@ function renderSettings(tab = 0) {
   const check = (box, name) => el("label", { class: "check" }, box, el("span", {}, t(name), el("small", {}, t(name + "Help"))));
   const button = (name, onclick, cls = "btn") => el("button", { class: cls, type: "button", onclick }, t(name));
   const panels = {
-    modelsSection: [provider.el, decider.el, stt.el, keysTitle, keysHelp, keysBox],
+    modelsSection: [provider.el, thinker.el, decider.el, stt.el, keysTitle, keysHelp, keysBox],
     voiceSection: [field(t("language"), lang, t("languageHelp")), field(t("shortcut"), shortcut, t("shortcutHelp")), check(wordsBox, "liveWords"), check(speakBox, "speak"),
       ...(s.live_provider ? [field(t("liveModel"), liveSel, t("liveModelHelp")), liveKey] : [])],
     permitSection: [check(askBox, "askRisky"), field(t("sendWait"), waitSel, t("sendWaitHelp")), check(privateBox, "privateOnly"), check(toolsBox, "shareTools"),
@@ -1193,7 +1094,7 @@ function renderSettings(tab = 0) {
       el("button", { class: "btn", type: "button", onclick: () => showSheet(false) }, t("cancel")),
       el("button", { class: "btn primary", type: "button", onclick: async () => {
         if (!provider.value()) { notice(t("pickPlanner")); return; }
-        const settings = { ...s, provider: provider.value(), decider: decider.value(), stt: stt.value(),
+        const settings = { ...s, provider: provider.value(), decider: decider.value(), thinker: thinker.value(), stt: stt.value(),
           stt_language: lang.value.trim(), shortcut: shortcut.value.trim(), live_words: wordsBox.checked, live_provider: liveSel.value, speak_replies: speakBox.checked,
           companion: companionBox.checked, private_only: privateBox.checked, share_for_tools: toolsBox.checked, ask_before_risky: askBox.checked, send_wait: Number(waitSel.value), remember: rememberBox.checked, learn: learnBox.checked, drive_allowed: driveAllowed, language: uiLang.value };
         if (!settings.drive_allowed && settings.mode === "drive") settings.mode = "dry-run";
@@ -1324,12 +1225,7 @@ async function main() {
   wireMenus();
   $("new-chat").addEventListener("click", newChat);
   $("delete-chat").addEventListener("click", () => { deleteChat(); if (!deleteArmed) menu(null, false); });
-  $("clone-app").addEventListener("click", async () => {
-    renderClone(await call("list_apps").catch(() => []));
-    showSheet(true);
-  });
   $("feed").addEventListener("click", onFeedClick);
-  await listen("clone", (ev) => onClone(ev.payload));
   await listen("agent", (ev) => onAgent(ev.payload));
   await listen("brain", (ev) => { brain = ev.payload; renderStatus(); if (brain.state === "error") notice(brain.message); });
   await listen("talk", (ev) => talkState(ev.payload));

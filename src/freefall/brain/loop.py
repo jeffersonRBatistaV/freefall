@@ -138,6 +138,12 @@ PAGE_LOAD_S = 6.0  # the most a page just opened is waited for
 PAGE_QUIET_S = 1.2  # nothing new on screen for this long: it has loaded
 APP_SWITCH_TIMEOUT_S = 10.0  # for the first picture of the app a task moved to
 INSPECT_MAX_SHARE = 0.5  # of the screen: a larger zoom shows nothing the screenshot does not
+READ_CHARS = 12_000  # of a window's text, in one turn
+# Buttons that send, save or close a form for good.
+COMMITS = re.compile(
+    r"\s*(enviar|emitir|guardar|confirmar|reservar|comprar|pagar|publicar|registrar|crear|aceptar|finalizar|terminar|tramitar|"
+    r"send|submit|save|confirm|book|buy|pay|publish|post|register|create|place|finish|issue)\b", re.I
+)
 MAX_NOTES = 200  # of the task, read for the prompt (prompt.kept_notes picks)
 SAME_SCREEN_TURNS = 3
 FEW_ELEMENTS = 8  # an app that draws its own controls lists its window buttons and no more
@@ -219,7 +225,7 @@ def keeps_app(
         return False
     if v in ("move", "scroll"):
         return "x" not in a or isinstance(hit, dict)
-    if v in ("wait", "say", "note", "point", "inspect", "type", "file", "folder", "rename"):
+    if v in ("wait", "say", "note", "point", "inspect", "type", "file", "folder", "rename", "read"):
         return True
     if v in ("click", "double", "el_focus", "el_type", "el_press"):
         el = a.get("element") if v.startswith("el_") else hit
@@ -609,6 +615,8 @@ class Brain:
         pointer=None,
         files=None,
         folders=None,
+        reader=None,
+        thinker=None,
         elements=None,
         app_notes=None,
         front_app: FrontApp | None = None,
@@ -650,6 +658,13 @@ class Brain:
         self.files = files
         # folders.Folders for `folder` and `rename` lines; None = not here.
         self.folders = folders
+        # `await reader()`: the whole text of the window, for `read` lines; None = not here.
+        self.reader = reader
+        # thinker.Thinker for long tasks; None = the planner works alone.
+        self.thinker = thinker
+        self._was_read: list[str] = []  # what `read` gave, for the check of the work
+        self._sent_form = False  # a button that sends or saves was pressed
+        self._doubted: set[str] = set()  # such buttons held back once already
         # Accessibility element tables from the client (elements.ElementStore);
         # None = no tables here, coordinates only.
         self.elements = elements
@@ -1754,6 +1769,11 @@ class Brain:
                 assessment.cancel()  # nothing on the screen is touched
             await self._file(cmd, timing, frame)
             return
+        if cmd.verb == "read":
+            if assessment is not None:
+                assessment.cancel()  # nothing on the screen is touched
+            await self._read(cmd, timing)
+            return
         if cmd.verb in ("folder", "rename"):
             if assessment is not None:
                 assessment.cancel()  # nothing on the screen is touched
@@ -2063,6 +2083,13 @@ class Brain:
                     + (
                         "Running it still shows: " + "; ".join(self.files.problems) + ". " if self.files.problems else ""
                     )
+                    + (
+                        f"It ran by itself and its {len(self.files.passed)} checks passed: "
+                        + "; ".join(self.files.passed)[:400]
+                        + ". Do not try them again by hand: open it, look once and write done. "
+                        if getattr(self.files, "passed", None) and not self.files.problems
+                        else ""
+                    )
                     + f"In an editor use its Open dialog and type the path: type {quote(str(path))}. To change it write file {quote(name)} again with what to change."
                 )
         except FileError as exc:
@@ -2078,6 +2105,106 @@ class Brain:
         if told:
             self.feedback.append(told)
         self._finish_timing(timing)
+
+    async def _read(self, cmd: Command, timing: ActionTiming) -> None:
+        """The whole text of the window, for the next turn."""
+        timing.extra["verdict"] = "allow"
+        want = cmd.args["text"]
+        shown = f"read {quote(want)}" if want else "read"
+        await self._settle()  # what the lines before it did
+        text = await self.window_text()
+        lines = [x for x in text.splitlines() if want.casefold() in x.casefold()]
+        if not text:
+            status, told = "nothing", f"{shown}: this window does not tell its text. Use the screenshot, and scroll."
+        elif not lines:
+            status, told = "not found", f"{shown}: the window's text does not have it."
+        else:
+            body = "\n".join(lines)
+            status, told = f"ok: {len(lines)} lines", ""
+            if len(body) > READ_CHARS:
+                told = f'{shown} was too long and is cut: read "word" gives only the lines with it'
+            entry = f"{shown}:\n{body[:READ_CHARS]}"
+            if entry in self._was_read:
+                self._was_read.remove(entry)
+                told = f"{shown} gave the same text as before: it is not a new page, or it had not changed yet"
+            self._was_read.append(entry)
+        timing.dispatched_t = self.clock.now()
+        self.confirmed.append(f"{shown} ({status})")
+        self.print(f"  {shown}: {status}")
+        self._log("read", status=status)
+        if told:
+            self.feedback.append(told)
+        self._finish_timing(timing)
+
+    async def window_text(self) -> str:
+        if self.reader is None:
+            return ""
+        try:
+            return await self.reader()
+        except Exception as exc:
+            self._log("read_failed", error=error_text(exc, limit=200))
+            return ""
+
+    def _task_notes(self) -> list[str]:
+        t = self.tasks.active() if self.note_task_id is None else self.tasks.get(self.note_task_id)
+        return self.tasks.notes(t.id, limit=MAX_NOTES) if t else []
+
+    def _acted(self) -> int:
+        """Lines of this run that did something, reading the window included."""
+        idle = ("wait", "note", "inspect", "say", "move", "task")
+        return sum(not line.startswith(idle) for line in self.confirmed)
+
+    async def _second_opinion(self, summary: str) -> str | None:
+        """What the thinking model finds wrong in a long task said to be done."""
+        if self.thinker is None or self.cfg.dry_run or self.cfg.guide or not self.thinker.should_review(self._acted()):
+            return None
+        if self._sent_form:
+            return None  # checked before it went: correcting it now would send it twice
+        self.print("checking the result")
+        wrong = await self.thinker.review(
+            self.task, self._task_notes(), self.confirmed, f"It says it is done: {summary}",
+            await self.window_text(), self.ring.newest(), self._was_read,
+        )
+        self._log("second_opinion", ok=wrong is None)
+        return wrong
+
+    async def _doubts(self, cmd: Command) -> str | None:
+        """What the thinking model finds wrong in a form about to be sent or
+        saved in a long task: afterwards it is too late to correct it."""
+        el = command_element(cmd) if cmd.verb.startswith("el_") else None
+        if cmd.verb == "click":
+            el = self._hit(cmd.args["x"], cmd.args["y"])
+        name = element_name(el) if isinstance(el, dict) else ""
+        if cmd.verb not in ("el_press", "click") or not name or not COMMITS.match(name):
+            return None
+        if self.thinker is None or self.cfg.dry_run or self.cfg.guide:
+            return None
+        if name in self._doubted or not self.thinker.should_review(self._acted()):
+            self._sent_form = True
+            return None
+        await self._settle()
+        self.print(f"checking before {name}")
+        wrong = await self.thinker.review(
+            self.task, self._task_notes(), self.confirmed, f"It is about to press {quote(name)} with what the window holds now",
+            await self.window_text(), self.ring.newest(), self._was_read,
+        )
+        self._log("second_opinion", ok=wrong is None, before=True)
+        if wrong is None:
+            self._sent_form = True
+        else:
+            self._doubted.add(name)
+        return wrong
+
+    async def _way_out(self, turn: int) -> None:
+        """A long task that goes on: what is left, from the thinking model."""
+        if self.thinker is None or self.cfg.dry_run or self.cfg.guide or not self.thinker.should_advise(turn):
+            return
+        advice = await self.thinker.advise(
+            turn, self.task, self._task_notes(), self.confirmed, await self.window_text(), self.ring.newest()
+        )
+        self._log("advice", given=bool(advice))
+        if advice:
+            self.feedback.append(f"A second look at the whole task says: {advice}")
 
     async def _folder(self, cmd: Command, timing: ActionTiming) -> None:
         """Look in one of the user's folders, or put files of it in order."""
@@ -2437,6 +2564,7 @@ class Brain:
             confirmed=self.confirmed,
             feedback=self.feedback,
             tasks_summary=self.tasks.summary(),
+            read=self._was_read,
             notes=self.tasks.notes(a.id, limit=MAX_NOTES) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
             cursor_px=cursor_px,
@@ -2471,6 +2599,7 @@ class Brain:
             can_open=self.cfg.can_open,
             files=self.files is not None,
             folders=self.folders is not None,
+            reads=self.reader is not None,
             draw=self.cfg.draw,
             drawing=may_draw(self.task, self.cfg.language),
             draw_visible=self.cfg.draw_visible,
@@ -3520,6 +3649,8 @@ class Brain:
                 and self.cfg.early_done_threshold is not None
                 and self.decider is not None
                 and not self.cfg.dry_run
+                # A long task ends when the planner says so and the check of its work agrees.
+                and (self.thinker is None or not self.thinker.long(self._acted()))
             ):
                 # Overlap: the planner starts on the same frame while step_done
                 # judges it; the planner's commands wait for the answer.
@@ -3749,10 +3880,21 @@ class Brain:
                         f"(the latest screenshot does not show the claimed effect; {why})"
                     )
                     break
+                if turn < self.cfg.max_turns and (wrong := await self._second_opinion(summary)):
+                    self.print(f"not done yet: {wrong}")
+                    self.feedback.append(
+                        f"A careful check of your work found this: {wrong} Look at the screen, correct it if it is so "
+                        "(never send or pay a second time), and write done again. If it cannot be corrected, say so."
+                    )
+                    self._done_summary = None
+                    # A correction may write again what it wrote before.
+                    self._effective, self._prev_actions, self._repeat_streak = [], [], 0
+                    continue
                 result.status, result.summary = "done", summary
                 break
             # Let the screen react before the next observation.
             await self._settle()
+            await self._way_out(turn)
             if self._after_repeat(changes0, result):
                 break
         if self.interrupted.is_set():

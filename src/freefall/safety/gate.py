@@ -2129,6 +2129,9 @@ def _quoted_name(described: str) -> str:
     return m.group(1) if m else ""
 
 
+_TAKES_OFF = re.compile(r"\s*(borrar|eliminar|quitar|delete|remove|clear)\s+\S", re.I)
+
+
 def always_ask_target(el: object, screen: Sequence[dict] = (), context: str = "", weak: bool = False) -> str:
     """Why acting on element `el` always asks, or "". `screen`: the other
     elements on the screen (this turn's table), `context`: the task; either
@@ -2154,6 +2157,10 @@ def always_ask_target(el: object, screen: Sequence[dict] = (), context: str = ""
 
     for n in names:
         if (cat := always_ask_category(n, *masks)) and counts(cat, n):
+            # A tick in a list ("Pagar la luz") pays nothing, nor does taking
+            # that line off it: the button that pays asks by itself.
+            if cat == "payment" and (str(el.get("role", "")).lower().removeprefix("ax") in ("checkbox", "radio", "radiobutton") or _TAKES_OFF.match(n)):
+                continue
             return f"{cat}: {element_describe(el)}"
     if kind == "text" and screen and (box := _container(el, screen)) is not None:
         # Text inside a button: a click on it presses the button.

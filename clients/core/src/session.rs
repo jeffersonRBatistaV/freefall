@@ -384,7 +384,7 @@ impl<T: Transport> Client<T> {
             CaptureScope::Private { name, .. } => Some(name.clone()),
             CaptureScope::FullScreen { .. } => None,
         };
-        let mut capabilities = vec![CAPABILITIES[0].to_string()];
+        let mut capabilities = vec![CAPABILITIES[0].to_string(), crate::protocol::AX_TEXT.to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         } else if self.front_elements_on() {
@@ -805,10 +805,16 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
+                let mut text = None;
                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
-                        (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
+                        if q.text {
+                            text = Some(privacy::window_text(&tree, target));
+                            (Vec::new(), Some(m.frame))
+                        } else {
+                            (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
+                        }
                     }
                     _ => (Vec::new(), None),
                 };
@@ -823,6 +829,7 @@ impl<T: Transport> Client<T> {
                         app,
                         elements,
                         frame,
+                        text,
                     },
                 )?;
             }

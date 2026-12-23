@@ -161,6 +161,7 @@ fn recipients_with_jobs(
     };
     let jobs = [
         ("planner", created.provider.as_deref().map(Some)),
+        ("long tasks", Some(created.thinker.as_deref())),
         ("safety check", created.decider.as_deref().map(Some)),
         ("speech-to-text", stt),
     ];
@@ -214,6 +215,7 @@ mod tests {
 
     fn created(provider: &str, decider: &str, stt: &str, voice_local: bool) -> SessionCreated {
         SessionCreated {
+            thinker: None,
             session: "s".into(),
             brain: "freefall/0.2".into(),
             provider: Some(provider.into()),

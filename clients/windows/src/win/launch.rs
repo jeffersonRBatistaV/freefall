@@ -69,6 +69,11 @@ fn find(name: &str) -> Result<App, String> {
 }
 
 fn shell_open(target: &str, forward: bool) -> Result<(), String> {
+    // The shell may open it on the desktop in use, never on the unseen one a test runs on.
+    #[cfg(debug_assertions)]
+    if std::env::var("FREEFALL_TEST_UNSEEN_DESKTOP").as_deref() == Ok("1") {
+        return Err("open_not_found: not running in this test".into());
+    }
     let target = HSTRING::from(target);
     let show = if forward { SW_SHOWNORMAL } else { SW_SHOWNOACTIVATE };
     // SAFETY: the strings outlive the call; no parameters are passed.

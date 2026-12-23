@@ -290,6 +290,78 @@ const CONTROLS: [&str; 13] = [
 ];
 const CONTENT: [&str; 2] = ["text", "image"];
 
+/// Longest `window_text`, in characters.
+pub const TEXT_LIMIT: usize = 60_000;
+
+/// What the front window says, what is scrolled out of view included: a line
+/// per row of the page, its cells apart. Of a browser only the page, not its
+/// own buttons. The same rule as `element_table`: nothing of another process,
+/// nothing of a password field nor of what is under one.
+pub fn window_text(roots: &[AxNode], binding: TargetBinding) -> String {
+    fn document(n: &AxNode, binding: TargetBinding) -> Option<&AxNode> {
+        if n.owner != Some(binding) || n.secure {
+            return None;
+        }
+        if n.role == "document" && !n.children.is_empty() {
+            return Some(n);
+        }
+        n.children.iter().find_map(|c| document(c, binding))
+    }
+    /// `said`: what the control around it already told.
+    fn walk(n: &AxNode, binding: TargetBinding, said: &str, out: &mut Vec<([i64; 4], String)>) {
+        if n.owner != Some(binding) || n.secure {
+            return;
+        }
+        let name = n.title.as_deref().unwrap_or("").trim();
+        let value = n.value.as_deref().unwrap_or("").trim();
+        let told = match n.role.as_str() {
+            "document" | "window" | "group" => String::new(),
+            _ if value.is_empty() || value == name => name.to_string(),
+            _ if name.is_empty() => value.to_string(),
+            _ => format!("{name}: {value}"),
+        };
+        let new = !told.is_empty() && !said.contains(&told);
+        if new {
+            let kind = match n.role.as_str() {
+                "text" | "cell" | "row" | "listitem" => "",
+                other => other,
+            };
+            let off = if n.enabled { "" } else { " (disabled)" };
+            let line = if kind.is_empty() { told.clone() } else { format!("[{kind}] {told}{off}") };
+            out.push((n.rect, line));
+        }
+        for c in &n.children {
+            walk(c, binding, if new { &told } else { said }, out);
+        }
+    }
+    for root in roots {
+        let mut found = Vec::new();
+        walk(document(root, binding).unwrap_or(root), binding, "", &mut found);
+        if found.is_empty() {
+            continue; // a tooltip, a clear layer
+        }
+        let mut text = String::new();
+        let mut before: Option<[i64; 4]> = None;
+        for (r, line) in found {
+            // Beside the one before it: the same row.
+            let beside = before.is_some_and(|b| {
+                let middle = r[1] + r[3] / 2;
+                r[3] > 0 && b[3] > 0 && middle >= b[1] && middle < b[1] + b[3] && r[0] >= b[0] + b[2] / 2
+            });
+            if before.is_some() {
+                text.push_str(if beside { " | " } else { "\n" });
+            }
+            text.push_str(&line);
+            before = Some(r);
+            if text.chars().count() > TEXT_LIMIT {
+                break;
+            }
+        }
+        return text.chars().take(TEXT_LIMIT).collect();
+    }
+    String::new()
+}
+
 /// Build the numbered element table of the bound target: enabled controls,
 /// then disabled ones, then text and images, each in reading order; at most
 /// 150 (`truncated` when more: the front window's come first, and what a row
@@ -774,5 +846,37 @@ mod tests {
             frontmost_for_wire(Some(OTHER), &CaptureScope::FullScreen { display: 1 }),
             None
         );
+    }
+
+    #[test]
+    fn the_whole_text_of_a_window_but_never_a_password() {
+        let me = TargetBinding { pid: 7, start_time: 1 };
+        let node = |role: &str, title: &str, rect: [i64; 4], children: Vec<AxNode>| AxNode {
+            role: role.into(),
+            title: (!title.is_empty()).then(|| title.into()),
+            enabled: true,
+            owner: Some(me),
+            rect,
+            children,
+            ..Default::default()
+        };
+        let mut secret = node("field", "Clave", [0, 60, 90, 20], vec![node("text", "abc", [0, 60, 90, 20], vec![])]);
+        secret.secure = true;
+        let mut other = node("text", "de otra app", [0, 90, 90, 20], vec![]);
+        other.owner = Some(TargetBinding { pid: 8, start_time: 1 });
+        let page = node(
+            "document",
+            "Pedidos",
+            [0, 0, 500, 9000],
+            vec![
+                node("cell", "7034", [0, 0, 50, 20], vec![node("text", "7034", [0, 0, 50, 20], vec![])]),
+                node("cell", "Ana", [60, 0, 50, 20], vec![]),
+                node("button", "Siguiente", [0, 8000, 50, 20], vec![node("text", "Siguiente", [0, 8000, 50, 20], vec![])]),
+                secret,
+                other,
+            ],
+        );
+        let window = node("window", "Chrome", [0, 0, 500, 500], vec![node("button", "Atrás", [0, 0, 9, 9], vec![]), page]);
+        assert_eq!(window_text(&[window], me), "7034 | Ana\n[button] Siguiente");
     }
 }

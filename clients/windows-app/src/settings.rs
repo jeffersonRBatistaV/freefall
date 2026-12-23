@@ -14,6 +14,8 @@ pub struct Settings {
     pub provider: String,
     /// Decision model; empty: the offline heuristic.
     pub decider: String,
+    /// The model that thinks in long tasks; empty: `provider` with more effort.
+    pub thinker: String,
     /// Speech-to-text; empty: push to talk is off.
     pub stt: String,
     /// ISO 639-1 code, empty: detect.
@@ -67,6 +69,7 @@ impl Default for Settings {
             onboarded: false,
             provider: "openai:gpt-6-luna".into(),
             decider: "openai:gpt-6-luna".into(),
+            thinker: String::new(),
             stt: "openai:gpt-4o-mini-transcribe".into(),
             stt_language: String::new(),
             live_words: true,
@@ -119,7 +122,7 @@ pub fn save(s: &Settings) -> Result<(), String> {
 /// The key variables the chosen services need, without duplicates.
 pub fn needed_keys(s: &Settings) -> Vec<&'static str> {
     let mut keys = Vec::new();
-    for spec in [&s.provider, &s.decider, &s.stt, &s.live_provider] {
+    for spec in [&s.provider, &s.decider, &s.thinker, &s.stt, &s.live_provider] {
         let vendor = spec.split(':').next().unwrap_or_default();
         // A local Ollama needs no key (one is optional, for a remote one).
         if vendor == "ollama" {

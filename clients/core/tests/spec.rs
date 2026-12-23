@@ -198,6 +198,7 @@ fn client_payloads_fit_the_spec() {
         &s,
         "AXResult",
         &AxResult {
+            text: None,
             query_id: "q".into(),
             app: None,
             elements: els,

@@ -23,6 +23,8 @@ pub struct ModelSetup {
     pub provider: String,
     /// Decision model; empty: the offline heuristic (`local`).
     pub decider: String,
+    /// The model that thinks in long tasks; empty: the planner's own with more effort.
+    pub thinker: String,
     /// Speech-to-text; empty: no push to talk.
     pub stt: String,
     /// ISO 639-1 code for speech-to-text, empty: detect.
@@ -97,6 +99,8 @@ pub fn brain_command(python: &Path, addr: SocketAddr, token: &str, setup: &Model
     if std::env::var_os("FREEFALL_STT_LIVE").is_none() {
         cmd.env("FREEFALL_STT_LIVE", if setup.live_words { "on" } else { "final" });
     }
+    let thinker = setup.thinker.trim();
+    cmd.env("FREEFALL_THINKER", if thinker.is_empty() { "auto" } else { thinker });
     match &setup.learn_dir {
         Some(dir) => cmd.env("FREEFALL_LEARN_DIR", dir),
         None => cmd.env_remove("FREEFALL_LEARN_DIR"),
@@ -311,6 +315,7 @@ mod tests {
         let s = ModelSetup {
             provider: "openai:gpt-6-luna".into(),
             decider: "openai:gpt-6-luna".into(),
+            thinker: String::new(),
             stt: "openai:gpt-4o-mini-transcribe".into(),
             stt_language: "es".into(),
             live_words: true,

@@ -10,6 +10,7 @@ that open as documents, and an older version is kept before it is replaced.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import subprocess
@@ -153,7 +154,8 @@ class FileMaker:
         self.provider, self.root = provider, root
         self._asked: dict[str, str] = {}
         self.problems: list[str] = []  # what running the last page made still reports
-        self.check = check_page
+        self.passed: list[str] = []  # its checks that passed
+        self.check = lambda path: check_page(path, self.passed)
 
     async def _write(self, path: Path, name, what, task, notes, old, frames) -> str:
         text = await compose(self.provider, name, what, task, notes, old, frames)
@@ -168,7 +170,7 @@ class FileMaker:
         return text
 
     async def make(self, name: str, what: str, task: str, notes: list[str], frames: list[Frame]) -> tuple[Path, int]:
-        self.problems = []
+        self.problems, self.passed = [], []
         path = place(self.root, name)
         if self._asked.get(name) == what and path.exists():
             raise FileError(f"that same file is already made: {path}. Write what to change, or go on")
@@ -196,15 +198,18 @@ class FileMaker:
         return None
 
     def show(self, path: Path) -> None:
-        if os.name == "nt":
+        if test := os.environ.get("FREEFALL_TEST_BROWSER"):  # never the browser in use
+            subprocess.Popen([*json.loads(test), path.as_uri()])
+        elif os.name == "nt":
             os.startfile(path, show_cmd=4)  # SW_SHOWNOACTIVATE
         else:
             subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(path)], check=True, timeout=20)
 
 
-def check_page(path: Path) -> list[str]:
+def check_page(path: Path, passed: list[str] | None = None) -> list[str]:
     """Run a page in a browser with no window, no profile and no network:
-    script errors and the checks it brings that fail. Costs no model call."""
+    script errors and the checks it brings that fail (`passed` gets the names
+    of the others). Costs no model call."""
     if path.suffix[1:].lower() not in ("html", "htm"):
         return []
     from . import clone
@@ -223,7 +228,10 @@ def check_page(path: Path) -> list[str]:
         return []  # it could not be run: nothing is known against it
     finally:
         copy.unlink(missing_ok=True)
-    failed = [f"its check failed: {name}" for name, ok in clone.test_rows(dom) if not ok]
+    rows = clone.test_rows(dom)
+    if passed is not None:
+        passed[:] = [name for name, ok in rows if ok]
+    failed = [f"its check failed: {name}" for name, ok in rows if not ok]
     return (clone.console_errors(err) + failed)[:8]
 
 
