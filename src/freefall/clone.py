@@ -172,6 +172,8 @@ def console_errors(stderr: str) -> list[str]:
     out = []
     for line in stderr.splitlines():
         m = re.search(r'CONSOLE[^\]]*\]\s*"(.*)", source:', line)
+        if m and "runtime.lastError" in m.group(1):
+            continue  # the browser's own extensions as it closes, not the page
         if m and re.search(r"error|refused|not defined|violates", m.group(1), re.I) and m.group(1)[:300] not in out:
             out.append(m.group(1)[:300])
     return out[:8]

@@ -157,3 +157,12 @@ def test_a_table_with_accents_says_its_encoding(tmp_path):
         for given in (text, "\ufeff" + text):  # a planner that copies the mark back
             files.save(tmp_path, tmp_path / name, given)
             assert (tmp_path / name).read_bytes() == (b"\xef\xbb\xbf" if marked else b"") + text.encode()
+
+
+def test_what_the_browser_says_as_it_closes_is_no_error_of_the_page():
+    """It cost a model call to repair a file that was right."""
+    from freefall.clone import console_errors
+
+    line = '[1:2:ERROR:CONSOLE(0)] "%s", source: chrome-extension://x/y.js (0)'
+    assert console_errors(line % "Unchecked runtime.lastError: The browser is shutting down.") == []
+    assert console_errors(line % "ReferenceError: a is not defined") == ["ReferenceError: a is not defined"]
