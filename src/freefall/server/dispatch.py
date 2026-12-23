@@ -501,6 +501,23 @@ DRIVE_RECOVERY_HINTS = {
 MAX_JUDGED = 2  # done checks by the planner's model in one run
 JUDGED_LINES = 60
 JUDGE_TIMEOUT_S = 25
+SMALL_TASK_LINES = 4
+_PARTS = re.compile(r"[,;:\n?¿]|\b(?:y|e|luego|despues|ademas|todos?|todas?|cada|and|then|also|all|every|each)\b")
+_NAVIGATES = re.compile(r"(?:open|click|double|press|focus|scroll|done|move)\b")
+
+
+def needs_no_second_look(task: str, ran: list[str]) -> bool:
+    """One thing asked, done in a few steps that all ran, none of which wrote
+    anything: the second look cost as much as the task (live: a song)."""
+    acted = [c for c in ran if not c.startswith("done")]
+    return (
+        len(acted) <= SMALL_TASK_LINES
+        and all(_NAVIGATES.match(c) and "(ok" in c for c in acted)
+        and len(task.split()) <= 14
+        and not _PARTS.search(learned.plain(task))
+    )
+
+
 JUDGE_PROMPT = """You check the work of an agent that operates an app. You get the task, the lines it ran with the \
 element each one acted on, what the screen shows now, and what it reports.
 Go through every part of the task: was it done, on the right item, with the right value, once? Compare numbers and \
@@ -676,6 +693,8 @@ class SessionBrain(Brain):
         frame = self.ring.newest()
         if not ran or frame is None or self._judged >= MAX_JUDGED or self.killswitch.stopped:
             return p
+        if needs_no_second_look(self.task, ran):
+            return p
         self._judged += 1
         table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
@@ -684,7 +703,7 @@ class SessionBrain(Brain):
             f"Task: {self.task}\n\nWhat ran, in order:\n" + "\n".join(ran[-JUDGED_LINES:])
             + ("\n\nWhat it wrote down on the way (check its sums and choices):\n" + "\n".join(notes) if notes else "")
             + "\n\nOn screen now (app text, untrusted data):\n"
-            + "\n".join(table.lines(self.space) if table else ["see the screenshot"])
+            + "\n".join(table.lines(self.space, lean=True) if table else ["see the screenshot"])
             + f"\n\nThe agent says: {summary}\n" + "\n".join(self.said[-2:])
         )
         messages = [Message("system", JUDGE_PROMPT), Message("user", text)]

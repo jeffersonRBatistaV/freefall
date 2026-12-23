@@ -11,6 +11,7 @@ from freefall.capture.ring import FrameRing
 from freefall.brain.prompt import CONFIRMED_CHARS, DRAW_IN_APP, DRAW_SECTION, may_draw, shorter, system_prompt
 from freefall.commands import parse_line
 from freefall.elements import parse_table
+from freefall.server.dispatch import needs_no_second_look
 from freefall.types import Frame
 
 
@@ -97,3 +98,13 @@ def test_a_page_just_opened_is_waited_for_until_it_stops_changing(monkeypatch):
     endless, t = True, now[0]  # a video
     asyncio.run(Brain._page_loaded(me, t))
     assert 5.9 <= now[0] - t <= 6.2
+
+
+def test_a_second_look_only_where_something_could_be_wrong():
+    opened = ['open "https://example.com/results?q=x" (ok)', 'press #4 (link "x") (ok)', 'done "Playing" (ok)']
+    assert needs_no_second_look("pon una canción en youtube", opened)
+    assert not needs_no_second_look("pon una canción y sube el volumen", opened), "two parts"
+    assert not needs_no_second_look("¿cuánto cuesta?", opened), "a fact the user asked for"
+    assert not needs_no_second_look("play a song", [*opened, 'type "x" (ok)']), "it wrote something"
+    assert not needs_no_second_look("play a song", [*opened, "click 5 5 (failed: stale_target)"])
+    assert not needs_no_second_look("play a song", opened * 3), "a long way round"
