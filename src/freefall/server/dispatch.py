@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 import math
 import os
 import re
@@ -498,6 +499,8 @@ DRIVE_RECOVERY_HINTS = {
     "uia: ": UIA_HINT,
     "open_not_found": RECOVERY_HINTS["open_not_found"]
     + " If the user named an app that is not here, look for one that does the same job, or tell them with say.",
+    "open_not_in_front": "that app was asked to open but no window of it came to the front. Look at the screenshot: "
+    "wait 2000 once if it is still loading, or click its icon on the taskbar. Do not write open for it again.",
     "open_invalid_url": "that link cannot be opened. Check how it is written.",
     "open_scheme_refused": "only web pages and mail drafts open by link.",
     "element_disabled": RECOVERY_HINTS["element_disabled"],
@@ -765,6 +768,16 @@ class SessionBrain(Brain):
             return
         super()._task_cmd(cmd)
 
+    async def _tell_files(self, cmd, timing):
+        """These lines never reach the client, so it is told: a task that had
+        moved 67 files looked stuck, and once stopped offered no Undo."""
+        s = self.executor.s
+        step = json.dumps(dict(line=cmd.as_written, ok="error" not in timing.extra), ensure_ascii=False)
+        await s.emit("computer.label.updated", label="Sorting files", detail=step)
+        if cmd.verb == "rename" and self.folders is not None and self.folders.moved:
+            moved = json.dumps(dict(id=self.folders.id, n=len(self.folders.moved)))
+            await s.emit("computer.label.updated", label="Files moved", detail=moved)
+
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if cmd.verb == "file" and not self.refuses(cmd):
             await self.executor.s.label(f"Writing {cmd.args['name'][:60]}")
@@ -774,7 +787,10 @@ class SessionBrain(Brain):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
             # Guide mode refuses acting lines before they get a command id.
-            return await Brain._dispatch(self, cmd, timing, frame, assessment, plan)
+            await Brain._dispatch(self, cmd, timing, frame, assessment, plan)
+            if cmd.verb in ("folder", "rename") and not self.refuses(cmd):
+                await self._tell_files(cmd, timing)
+            return
         await self._run_held_back(cmd, timing, frame)  # before this line gets its command id
         s = self.executor.s
         if (self.interrupted.is_set() or self.killswitch.stopped) and not self._releasing:

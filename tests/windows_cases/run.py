@@ -268,6 +268,7 @@ def one(name: str) -> tuple[bool, str]:
         "USERPROFILE": str(box / "home"),
         "HOME": str(box / "home"),
         "FREEFALL_PYTHON": PYTHON,
+        "WEBVIEW2_USER_DATA_FOLDER": str(box / "webview"),  # never the panel's own storage
         "FREEFALL_PORT": str(BRAIN),
         "FREEFALL_FOLDERS_HOME": str(box / "carpetas"),
         "FREEFALL_FILES_DIR": str(box / "hechos"),
@@ -310,7 +311,7 @@ def one(name: str) -> tuple[bool, str]:
                 how = over[-1]["state"]
                 break
         seconds = time.time() - t0
-        time.sleep(1)
+        time.sleep(float(os.environ["FREEFALL_CASES_KEEP"]) if KEEP else 1)  # KEEP=seconds: until the panel has saved its text
         files = sorted(p.relative_to(downloads).as_posix() for p in downloads.rglob("*") if p.is_file())
         announced = [e for e in got if e["kind"] == "confirm"]
         try:
@@ -319,6 +320,9 @@ def one(name: str) -> tuple[bool, str]:
             fine = False
         ok = how == "done" and fine and not turns
         ok = ok and all(e.get("auto") for e in announced) and (sends is None or len(announced) == sends)
+        if name == "archivos":  # told while it works, with Undo even if stopped
+            told = [e["label"] for e in got if e["kind"] == "label"]
+            ok = ok and "Files moved" in told and told.count("Sorting files") >= 3
         if guide:
             ok = ok and any(e["kind"] == "draw" for e in got)
         detail = f"{seconds:4.0f} s, {sum("\npage: " not in a for a in asked)} turns, {len(announced)} announced"

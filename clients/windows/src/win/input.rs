@@ -471,6 +471,11 @@ fn input(r: &Record) -> Option<INPUT> {
     })
 }
 
+/// An input record that does nothing, tagged as the agent's.
+pub fn touch() {
+    send(&[Record::Mouse { dx: 0, dy: 0, data: 0, flags: 0 }]);
+}
+
 /// One SendInput call; returns how many records Windows accepted.
 fn send(records: &[Record]) -> usize {
     let inputs: Vec<INPUT> = records.iter().filter_map(input).collect();

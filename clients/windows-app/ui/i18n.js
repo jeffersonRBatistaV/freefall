@@ -21,6 +21,8 @@ const STRINGS = {
     do_wait: "Waits a moment",
     do_drag: "Drags",
     do_inspect: "Looks closer",
+    do_folder: "Looks in {what}",
+    do_rename: "Sorts files into {what}",
     do_note: "Takes a note",
     do_focus: "Goes to a field",
     do_point: "Points at something",
@@ -334,6 +336,8 @@ const STRINGS = {
     do_wait: "Espera un momento",
     do_drag: "Arrastra",
     do_inspect: "Mira de cerca",
+    do_folder: "Mira en {what}",
+    do_rename: "Ordena archivos en {what}",
     do_note: "Toma nota",
     do_focus: "Va a un campo",
     do_point: "Señala algo",
@@ -669,6 +673,8 @@ function inWords(line) {
     case "press": return /^press #/.test(line) ? t("do_control") : t("do_press", { what: keyWords(line.slice(6)) });
     case "type": return t("do_type", { what });
     case "open": return t("do_open", { what: /^https?:/i.test(text) ? text.split("/")[2] : appName(what) });
+    case "folder": return t("do_folder", { what });
+    case "rename": return t("do_rename", { what: (line.match(/"([^"]*)"\s*$/)?.[1] || "").replace(/\/[^/]*$/, "") });
     case "click": case "double": return t("do_click");
     case "scroll": case "wait": case "drag": case "note": case "focus": case "point": case "inspect": return t("do_" + verb);
     default: return line;

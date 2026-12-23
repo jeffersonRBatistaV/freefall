@@ -85,6 +85,8 @@ struct Shared {
     /// The app the user had in front when this session began, if the task
     /// picks its own.
     began_in: Mutex<Option<String>>,
+    /// The app is closing or restarting its brain.
+    leaving: std::sync::atomic::AtomicBool,
     /// The companion already stands somewhere for this task.
     placed: std::sync::atomic::AtomicBool,
     counting: Mutex<std::collections::HashSet<String>>,
@@ -162,6 +164,7 @@ fn model_setup(s: &Settings) -> ModelSetup {
 fn restart(app: AppHandle) {
     std::thread::spawn(move || {
         let shared = app.state::<Shared>();
+        shared.leaving.store(true, std::sync::atomic::Ordering::SeqCst);
         close_session(&shared);
         shared.brain.lock().unwrap().take();
         status(&app, "starting", "Starting the brain…");
@@ -250,7 +253,13 @@ fn open_session(app: &AppHandle) {
     let serial = shared.serial.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let tx = winapp::open_session(
         spec,
-        Box::new(move |event| {
+        Box::new(move |mut event| {
+            // Closed on purpose: a cut connection is no error to show.
+            if let Event::Ended { reason } = &mut event
+                && handle.state::<Shared>().leaving.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                *reason = None;
+            }
             // The end of a session already replaced must not close the new
             // one, nor its Live.
             let newest = handle.state::<Shared>().serial.load(std::sync::atomic::Ordering::SeqCst) == serial;
@@ -259,6 +268,7 @@ fn open_session(app: &AppHandle) {
             }
         }),
     );
+    shared.leaving.store(false, std::sync::atomic::Ordering::SeqCst);
     *shared.session.lock().unwrap() = Some((tx, mode, private));
 }
 
@@ -496,8 +506,9 @@ fn forward(app: &AppHandle, mut event: Event) {
         let shared = app.state::<Shared>();
         shared.session.lock().unwrap().take();
     }
-    let _ = app.emit_to("bar", "agent", &event);
-    let _ = app.emit_to("main", "agent", &event);
+    // Once: every page listens to all of them, so one sent to each window
+    // reached the panel twice (tokens counted double, answers shown twice).
+    let _ = app.emit("agent", &event);
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -1262,6 +1273,7 @@ fn restart_brain(app: AppHandle) {
 #[tauri::command]
 fn quit(app: AppHandle) {
     let shared = app.state::<Shared>();
+    shared.leaving.store(true, std::sync::atomic::Ordering::SeqCst);
     close_session(&shared);
     clone::clone_stop(app.clone());
     shared.brain.lock().unwrap().take();

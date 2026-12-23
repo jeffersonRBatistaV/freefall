@@ -1065,7 +1065,17 @@ impl<T: Transport> Client<T> {
                 None => return true,
             },
         };
-        match self.b.ax.tree(target, m.region, m.frame) {
+        // The Start menu just opened cannot be read for a moment (live: typing
+        // an app's name there was taken for a password, and ended the task).
+        let mut read = self.b.ax.tree(target, m.region, m.frame);
+        for _ in 0..4 {
+            if read.is_ok() {
+                break;
+            }
+            std::thread::sleep(OPENING);
+            read = self.b.ax.tree(target, m.region, m.frame);
+        }
+        match read {
             Ok(tree) => privacy::types_into_secure(&tree, target, clicked),
             Err(e) => {
                 self.log

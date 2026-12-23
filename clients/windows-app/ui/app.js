@@ -277,7 +277,7 @@ function closeLog(how, text) {
   // Only the last one can be marked: that is the one kept last.
   for (const b of document.querySelectorAll(".wrong, .goon")) b.remove();
   if (log && how === "bad") {
-    const b = el("button", { type: "button", class: "goon" }, t("goOn"));
+    const b = el("button", { type: "button", class: "btn goon" }, t("goOn"));
     b.addEventListener("click", () => {
       b.remove();
       if (REMOTE) { $("text").value = t("goOnText"); sendText(); return; }
@@ -366,9 +366,20 @@ function showLearned(detail) {
 }
 
 // Files put in order by the task that just ended: how many, with Undo.
+// Looking in a folder and moving files happen without the screen: a step too.
+function filesStep(detail) {
+  let d;
+  try { d = JSON.parse(detail); } catch { return; }
+  if (!steps) newLog();
+  now(inWords(d.line));
+  steps.append(el("li", {}, el("b", {}, inWords(d.line)), el("span", { class: d.ok ? "" : "bad" }, d.ok ? "✓" : "✗"), el("code", {}, d.line)));
+  countSteps();
+}
 function showMoved(detail) {
   let m;
   try { m = JSON.parse(detail); } catch { return; }
+  // Told after every batch, so a stopped task can be undone too: one line.
+  document.querySelector(`[data-moved="${CSS.escape(m.id)}"]`)?.closest(".learned")?.remove();
   feed(el("div", { class: "learned" }, el("span", {}, m.n === 1 ? t("movedOne") : t("moved", { n: m.n })),
     el("button", { type: "button", "data-moved": m.id }, t("undo"))));
   saveFeed();
@@ -401,6 +412,7 @@ function handleAgent(e) {
       if (e.label === "Learned") showLearned(e.detail);
       if (e.label === "Sorting files") now(t("sorting"));
       if (e.label === "Files moved") showMoved(e.detail);
+      if (e.label === "Sorting files" && e.detail) filesStep(e.detail);
       if (e.label === "Summary" && e.detail) { feed(el("div", { class: "reply" }, e.detail)); speak(e.detail); }
       if (e.label === "Tokens") { showTokens(e.detail); saveFeed(); }
       // A whole file takes the model a while, and is no step of the client's.

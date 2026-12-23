@@ -107,9 +107,34 @@ fn switch_to(name: &str) -> bool {
             if IsIconic(h).as_bool() {
                 let _ = ShowWindow(h, SW_RESTORE);
             }
-            if SetForegroundWindow(h).as_bool() {
+            if SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h {
                 return true;
             }
+            // Windows gives the front only to the program that got the last
+            // input: a mouse record that moves and presses nothing.
+            super::input::touch();
+            let _ = SetForegroundWindow(h);
+            if GetForegroundWindow() == h {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// An app just opened shows a window in front, within a few seconds.
+fn came_forward(front: HWND, names: &[&str]) -> bool {
+    let before = super::app_windows().len();
+    for _ in 0..24 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if names.iter().any(|n| switch_to(n)) {
+            return true;
+        }
+        // One that runs under a name nobody could guess.
+        // SAFETY: a plain window query.
+        let now = unsafe { GetForegroundWindow() };
+        if super::app_windows().len() > before || (!now.is_invalid() && now != front) {
+            return true;
         }
     }
     false
@@ -210,7 +235,14 @@ impl Launcher for WinLauncher {
         let app = find(name)?;
         // An app that runs under its translated name.
         if !(forward && switch_to(&app.name)) {
+            // SAFETY: a plain window query.
+            let front = unsafe { GetForegroundWindow() };
             shell_open(&format!("shell:AppsFolder\\{}", app.id), forward)?;
+            // "Opened" with nothing in front sent a task round and round
+            // (live: Stremio, eight times).
+            if forward && !came_forward(front, &[name.trim(), &app.name, &launch_names::program(&app.id)]) {
+                return Err("open_not_in_front".into());
+            }
         }
         Ok(Opened { kind: "app", app: Some(app.name.clone()) })
     }
