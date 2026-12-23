@@ -378,7 +378,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     CLICKED.store(GetAncestor(h, GA_ROOT).0 as isize, Ordering::Relaxed);
                 }
                 let at = background::point_lparam(client.x, client.y);
-                if msg == background::WM_MOUSEMOVE && button.is_none() {
+                if msg == background::WM_MOUSEMOVE && wparam != 0 && button.is_none() {
                     button = Some(ButtonDown::on(h).ok_or("bad_command: this drag follows the real mouse, which Background does not use")?);
                 }
                 post(h, msg, wparam, at)?;

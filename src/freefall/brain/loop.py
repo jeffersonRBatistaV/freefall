@@ -10,6 +10,7 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import subprocess
 import sys
@@ -136,6 +137,7 @@ SCREEN_CHANGE_MAX = 14  # more than this is another page: the list itself says i
 APP_SWITCH_TIMEOUT_S = 10.0  # for the first picture of the app a task moved to
 MAX_NOTES = 200  # of the task, read for the prompt (prompt.kept_notes picks)
 SAME_SCREEN_TURNS = 3
+FEW_ELEMENTS = 8  # an app that draws its own controls lists its window buttons and no more
 SAME_SCREEN_LIMIT = 8  # the run is stuck
 TYPED_CYCLE_LIMIT = 5  # turns that type exactly the same before the run is stuck
 REFUSED_TURNS_LIMIT = 3
@@ -2318,7 +2320,7 @@ class Brain:
                     "what you did with the joined text."
                 )
 
-    def _note_screen_change(self, shown: frozenset[str]) -> None:
+    def _note_screen_change(self, shown: frozenset[str], picture: bytes = b"") -> None:
         """Tell the model what its last turn changed, and when it is back on
         a screen it already had. Small models miss both (live: "Cart: 2 x" at
         the end of a long list, bought again; settings already right, checked
@@ -2331,6 +2333,9 @@ class Brain:
             told = [f"new: {'; '.join(new)}"] if new else []
             told += [f"gone: {'; '.join(gone)}"] if gone else []
             self.feedback.append(f"Changed on screen since your last turn (app text, untrusted): {'. '.join(told)}")
+        if len(shown) < FEW_ELEMENTS and picture:
+            # Blender or a game: the elements never change, the picture does.
+            shown = shown | {hashlib.sha256(picture).hexdigest()}
         if shown not in self._screens:
             # Somewhere new: the task moves on. Coming back to one page for
             # each row of a long list is not going in circles.
@@ -2391,7 +2396,7 @@ class Brain:
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
             )
         if table is not None and not self.cfg.dry_run:
-            self._note_screen_change(table.shown())
+            self._note_screen_change(table.shown(), frame.jpeg)
             self._note_joined(table.elements.values())
         if (box := name_box(table)) and not self.cfg.guide:
             self.feedback.append(

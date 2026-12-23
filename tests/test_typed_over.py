@@ -18,5 +18,16 @@ def test_a_value_left_glued_to_the_old_one_is_said():
     assert "already held" in said and "ctrl+a" in said
 
 
+def test_an_app_without_elements_is_not_going_in_circles():
+    me = SimpleNamespace(_shown=None, _acted_last=True, _screens={}, feedback=[], _circling=False)
+    bare = frozenset({'button "Close"'})
+    for i in range(12):
+        Brain._note_screen_change(me, bare, b"picture %d" % i)
+    assert not me._circling and me.feedback == []
+    for _ in range(9):
+        Brain._note_screen_change(me, bare, b"the same picture")
+    assert me._circling
+
+
 def test_a_replaced_value_is_fine():
     assert note("Vacaciones", "Verano 2026", "Verano 2026") == []
