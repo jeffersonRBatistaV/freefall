@@ -6,14 +6,14 @@ Freefall figures come from this repository. "Not measured" means just that.
 
 | | Skydive | Freefall on Windows | Next |
 |---|---|---|---|
-| Task success | No public figure; reviews say about the same accuracy as before | 87% on ten fixture tasks with Haiku 5.5 or GPT-6 Luna ([BENCHMARKS](../BENCHMARKS.md)); other models not measured | A Windows task set, run with the model in use |
+| Task success | No public figure; reviews say about the same accuracy as before | 87% on ten fixture tasks with Haiku 5.5 or GPT-6 Luna ([BENCHMARKS](../BENCHMARKS.md)); other models not measured | Each request counts in Settings, Tokens: done right, time and tokens per model |
 | Time per task | About 2 min on OSWorld 2.1 | Median 3.4 s on those (much shorter) fixtures; OSWorld not measured | The panel times every request |
 | Use | Minutes of the plan: about 5 h a week on the $100 plan; the meter runs while it listens | Tokens of the model you choose; nothing while idle | Fewer calls per task |
 | Where it works | macOS 26, Apple silicon, one task you watch | Windows, macOS, Linux; also in the background, in one app, while you use the PC | |
-| Voice | Continuous, interrupts at any moment | Push to talk and hands-free; Live mode (Gemini or OpenAI realtime) is wired, not yet tried with a real model | Try Live with a key |
+| Voice | Continuous, interrupts at any moment | Push to talk and hands-free; Live mode is in the code but off in the Windows app | Live, in a later version |
 | Teaching | Arrows, circles and notes over the app | The same, in Guide mode | |
 | Questions | Before sending and deleting, a few seconds to stop it | Once, before the task, for all it will need; payments and signatures always | |
-| Several screens | Sees all of them | Sees the one in use, and knows what is in front on the others | A picture of the others when asked |
+| Several screens | Sees all of them | Sees the one in use, and can look at another when the task needs it | |
 | Memory | Instructions you write | Learned skills, preferences and "always allow" | |
 | Phone | No | The panel, on the home Wi-Fi | |
 | Real-time games | Fails too, in reviews | No | Out of reach |

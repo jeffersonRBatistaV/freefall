@@ -1130,7 +1130,7 @@ function renderSettings(tab = 0) {
   const panels = {
     modelsSection: [provider.el, decider.el, stt.el, keysTitle, keysHelp, keysBox],
     voiceSection: [field(t("language"), lang, t("languageHelp")), field(t("shortcut"), shortcut, t("shortcutHelp")), check(wordsBox, "liveWords"), check(speakBox, "speak"),
-      field(t("liveModel"), liveSel, t("liveModelHelp")), liveKey],
+      ...(s.live_provider ? [field(t("liveModel"), liveSel, t("liveModelHelp")), liveKey] : [])],
     permitSection: [check(askBox, "askRisky"), check(privateBox, "privateOnly"), check(toolsBox, "shareTools"),
       el("h2", {}, t("driveSection")), driveBox],
     usageSection: [usageTable()],

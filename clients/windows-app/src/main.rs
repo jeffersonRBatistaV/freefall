@@ -1197,6 +1197,9 @@ fn live_mode(app: AppHandle, on: bool) -> Result<(), String> {
         }
         return Ok(());
     }
+    if shared.settings.lock().unwrap().live_provider.is_empty() {
+        return Err("Live is not available in this version".into());
+    }
     if shared.live_on.swap(true, SeqCst) {
         return Ok(());
     }

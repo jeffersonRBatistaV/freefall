@@ -21,6 +21,7 @@ pub struct Settings {
     /// Show what is heard while the user talks (more audio to a paid service).
     pub live_words: bool,
     /// Live mode's model, `vendor:model`: it hears and watches while Live is on.
+    /// Empty: Live is off and nothing of it shows. Not offered yet.
     pub live_provider: String,
     /// The mode a new session starts in: dry-run, background, drive, guide.
     pub mode: String,
@@ -63,7 +64,7 @@ impl Default for Settings {
             stt: "openai:gpt-4o-mini-transcribe".into(),
             stt_language: String::new(),
             live_words: true,
-            live_provider: "gemini-live:gemini-live-1".into(),
+            live_provider: String::new(),
             mode: "dry-run".into(),
             private_app: String::new(),
             more_apps: Vec::new(),
@@ -132,7 +133,7 @@ mod tests {
     #[test]
     fn keys_follow_the_vendors_once_each() {
         let s = Settings::default();
-        assert_eq!(needed_keys(&s), ["OPENAI_API_KEY", "GEMINI_API_KEY"], "Live's key too, if there is one");
+        assert_eq!(needed_keys(&s), ["OPENAI_API_KEY"]);
         let s = Settings {
             provider: "anthropic:claude-haiku-5-5".into(),
             decider: String::new(),
