@@ -366,9 +366,16 @@ SEND_TASK = re.compile(
     r"e-?mail|mail|dm|chat|post|tweet|text(?! (?:field|box|area|input|editor|file|into|in)\b)|texting|ping|notify|let \w+ know|tell (?!me\b|us\b)\w+|ask (?!me\b|us\b)\w+|"
     r"whatsapp|imessage|slack|telegram|"
     r"envoyer|envoie|envoies|envoyez|envoi|réponds|répondre|écris|écrire|dis|dites|"
-    r"enviar|envía|envia|manda|mandar|mensaje|responde|responder|escribe|escribir|dile|"
+    # "escribe" is also type and write: only to somebody, as "write to" is.
+    r"enviar|envía|envia|manda|mandar|mensaje|responde|responder|dile|"
+    r"escr[ií]b[ei]r?(?:le|les|lo|la)|escrib(?:e|ir)(?=[^.;:\n]{0,80}\b(?:a|al)\s+\w)|"
     r"senden|schick|schicke|schreib|schreibe|antworte|nachricht)\b",
     re.IGNORECASE,
+)
+# Programs for documents: Return in them is a new line or an option chosen,
+# whatever the task is about ("write a letter to Sam in Word").
+DOCUMENT_PROGRAMS = re.compile(
+    r"^(soffice|libreoffice|winword|excel|powerpnt|notepad|wordpad|microsoft (word|excel|powerpoint))\b", re.IGNORECASE
 )
 SEND_TARGET = re.compile(r"\b(send|submit|post|reply|envoyer|enviar|senden|invia)\b", re.IGNORECASE)
 SEARCH_FIELD = re.compile(r"search|find|filter|look ?up|recherche|buscar|suche", re.IGNORECASE)
@@ -2606,6 +2613,8 @@ class Brain:
         """Return or a Send button here may send a message: the app is a chat
         or mail app, or the task is about sending one."""
         apps = (self.notes_app(), self.frontmost_app(), self._opened)
+        if isinstance(apps[0], str) and DOCUMENT_PROGRAMS.search(apps[0]):
+            return False
         if any(isinstance(a, str) and CHAT_APPS.search(a) for a in apps):
             return True
         return bool(SEND_TASK.search(getattr(self, "task", "") or ""))

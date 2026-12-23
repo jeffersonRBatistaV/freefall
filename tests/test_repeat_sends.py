@@ -243,6 +243,32 @@ def test_return_after_typing_is_a_send_in_a_chat_task_in_any_app(task):
     assert len(asked) == 1 and "sends again" in asked[0][1]
 
 
+@pytest.mark.parametrize("task", ["escribe hola a Sam", "escríbele a Sam que funciona", "escribe al grupo que ya está"])
+def test_escribe_to_somebody_is_a_send_task(task):
+    brain, _, asked, _ = _brain(['type "ya"\npress return\n', 'type "ya está"\npress return\n'], max_turns=2)
+    brain.frontmost_app = lambda: "Google Chrome"
+    asyncio.run(brain.run(task))
+    assert len(asked) == 1 and "sends again" in asked[0][1]
+
+
+@pytest.mark.parametrize(
+    "app, task",
+    [
+        # Live: a style chosen with Return, then a paragraph: it asked, nobody
+        # was there, and the task stopped.
+        ("soffice.bin", "escribe un documento nuevo con un título y una tabla"),
+        ("chrome.exe", "escribe 42 en el campo Cantidad y 43 en Precio"),
+        ("soffice.bin", "write a letter to Sam and send me the total"),
+        ("WINWORD.EXE", "escribe una carta a Sam"),
+    ],
+)
+def test_writing_in_a_document_or_a_form_sends_nothing(app, task):
+    brain, _, asked, _ = _brain(['type "Uno"\npress return\n', 'type "Dos\\nTres"\npress return\n'], max_turns=2)
+    brain.frontmost_app = lambda: app
+    asyncio.run(brain.run(task))
+    assert asked == []
+
+
 def test_a_send_button_is_a_send_in_any_app():
     brain, _, asked, _ = _brain(['type "a"\nclick 100 100\n', 'type "b"\nclick 100 100\n'], max_turns=2)
     send = {"role": "AXButton", "title": "Send", "x": 90, "y": 90, "w": 20, "h": 20}

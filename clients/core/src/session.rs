@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends, KEYS_ONLY};
+use crate::backend::{named_option, AxAction, Backends, KEYS_ONLY};
 use crate::drawing::{self, Drawing};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
@@ -1125,17 +1125,26 @@ impl<T: Transport> Client<T> {
     /// Escape without it would answer the dialog around it.
     fn choose_with_keys(&mut self, target: TargetBinding, list: &AxElement, text: &str) -> Result<Value, String> {
         const REFUSED: &str = "bad_command: the list did not take that text";
-        let want = text.trim().to_lowercase();
-        let is_it = |e: &AxElement| e.title.as_deref().is_some_and(|t| t.trim().to_lowercase() == want);
+        let wanted = |rows: &[AxElement]| {
+            named_option(&rows.iter().map(|r| r.title.as_deref().unwrap_or_default()).collect::<Vec<_>>(), text)
+        };
         let marked = |e: &AxElement| e.value.as_deref() == Some("selected");
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let before = self.rows(target)?;
-        self.click_middle(target, list, &m)?;
         let mut open: Vec<AxElement> = Vec::new();
-        for _ in 0..10 {
-            std::thread::sleep(Duration::from_millis(80));
-            open = self.rows(target)?;
-            open.retain(|r| !before.iter().any(|b| (&b.title, b.x, b.y) == (&r.title, r.x, r.y)));
+        // One that can be typed in opens with the arrow at its end; a click in
+        // its middle only puts the caret there.
+        let arrow = AxElement { x: list.x + (list.w - list.h).max(0), w: list.w.min(list.h), ..list.clone() };
+        for spot in [list, &arrow] {
+            self.click_middle(target, spot, &m)?;
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(80));
+                open = self.rows(target)?;
+                open.retain(|r| !before.iter().any(|b| (&b.title, b.x, b.y) == (&r.title, r.x, r.y)));
+                if !open.is_empty() {
+                    break;
+                }
+            }
             if !open.is_empty() {
                 break;
             }
@@ -1143,7 +1152,7 @@ impl<T: Transport> Client<T> {
         if open.is_empty() {
             return Err(REFUSED.into());
         }
-        let spot = (open.iter().position(marked), open.iter().position(is_it));
+        let spot = (open.iter().position(marked), wanted(&open));
         let line = match spot {
             (Some(from), Some(to)) => {
                 let key = if to > from { "down" } else { "up" };
@@ -1161,7 +1170,7 @@ impl<T: Transport> Client<T> {
         for _ in 0..10 {
             std::thread::sleep(Duration::from_millis(60));
             open = self.rows(target)?;
-            if open.iter().any(|r| marked(r) && is_it(r)) {
+            if wanted(&open).is_some_and(|i| marked(&open[i])) {
                 let enter = plan::plan(&Line::Press { keys: vec!["return".into()] }, &m)?;
                 let via = self.b.input.post(&enter, self.cfg.mode, Some(target))?;
                 return Ok(json!({
@@ -1279,7 +1288,23 @@ impl<T: Transport> Client<T> {
                     && self.cfg.platform.as_deref() == Some("windows") =>
             {
                 let Line::TypeElement { text, .. } = line else { return Err(e) };
-                return self.choose_with_keys(target, &current, text);
+                // One to type in, whose options do not have it ("Find:").
+                let inner = |t: &[AxElement]| {
+                    let c = &current;
+                    t.iter()
+                        .find(|e| {
+                            e.role == "field"
+                                && (e.x >= c.x && e.y >= c.y && e.x + e.w <= c.x + c.w && e.y + e.h <= c.y + c.h)
+                        })
+                        .cloned()
+                };
+                return self.choose_with_keys(target, &current, text).or_else(|e| {
+                    let tree = self.b.ax.tree(target, m.region, m.frame)?;
+                    match inner(&privacy::element_table(&tree, target, m.frame).0) {
+                        Some(field) => self.type_keys(target, &field, text, true),
+                        None => Err(e),
+                    }
+                });
             }
             Err(e) if e == KEYS_ONLY => {
                 let Line::TypeElement { text, .. } = line else { return Err(e) };

@@ -57,6 +57,65 @@ pub trait Accessibility {
 /// An `Accessibility::act` answer: this field takes text from the keyboard only.
 pub const KEYS_ONLY: &str = "keys_only";
 
+/// An `Accessibility::act` answer: every option of the list is known, and none
+/// has that name.
+pub const NO_OPTION: &str = "bad_command: the list has no such option";
+
+/// A name as people write it: "Word 2010–365" is typed with a plain hyphen,
+/// and "(*.docx)" at the end says the same again.
+fn plain_name(s: &str) -> String {
+    let s: String = s
+        .chars()
+        .map(|c| match c {
+            '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201c}' | '\u{201d}' => '"',
+            '\u{a0}' | '\u{202f}' => ' ',
+            c => c,
+        })
+        .collect();
+    let s = s.trim().to_lowercase();
+    match s.rfind(" (*.") {
+        Some(i) if s.ends_with(')') => s[..i].trim_end().into(),
+        _ => s,
+    }
+}
+
+/// The option that `want` names: the one with that name, or else the only one
+/// that begins with it.
+pub fn named_option<S: AsRef<str>>(names: &[S], want: &str) -> Option<usize> {
+    let same = |n: &S| n.as_ref().trim().to_lowercase() == want.trim().to_lowercase();
+    if let Some(i) = names.iter().position(same) {
+        return Some(i).filter(|_| !want.trim().is_empty());
+    }
+    let want = plain_name(want);
+    let names: Vec<String> = names.iter().map(|n| plain_name(n.as_ref())).collect();
+    if want.is_empty() {
+        return None;
+    }
+    names.iter().position(|n| *n == want).or_else(|| {
+        let mut begin = names.iter().enumerate().filter(|(_, n)| n.starts_with(&want));
+        begin.next().filter(|_| begin.next().is_none()).map(|(i, _)| i)
+    })
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::named_option;
+
+    #[test]
+    fn an_option_is_named_whole_or_by_a_beginning_only_it_has() {
+        let types = ["Text (*.txt)", "Word 2010-365 Document (*.docx)", "Word 2007 (*.doc)", "Text"];
+        assert_eq!(named_option(&types, "word 2010-365 document"), Some(1));
+        assert_eq!(named_option(&types, "Text"), Some(3));
+        assert_eq!(named_option(&types, "Word"), None);
+        assert_eq!(named_option(&types, " "), None);
+        let live = ["ODF Text Document", "Word 2010–365 Document", "Word 2010–365 Document Template"];
+        assert_eq!(named_option(&live, "Word 2010-365 Document (*.docx)"), Some(1));
+        assert_eq!(named_option(&live, "Word 2010-365"), None);
+    }
+}
+
 pub trait Input {
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;

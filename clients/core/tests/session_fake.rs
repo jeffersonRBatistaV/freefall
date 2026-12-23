@@ -1314,7 +1314,8 @@ fn a_dialog_on_the_other_screen_is_seen() {
 /// arrows move the mark and Return takes it. `opens`: false for a dead one.
 struct KeysOnlyList {
     posted: std::rc::Rc<std::cell::RefCell<Vec<(Mode, freefall_client_core::plan::PlannedEvent)>>>,
-    opens: bool,
+    /// The click that opens it; 0: none.
+    opens: usize,
 }
 impl freefall_client_core::backend::Accessibility for KeysOnlyList {
     fn tree(&mut self, _: TargetBinding, _: [f64; 4], _: [u32; 2]) -> Result<Vec<AxNode>, String> {
@@ -1322,7 +1323,7 @@ impl freefall_client_core::backend::Accessibility for KeysOnlyList {
         let mut list = button("Column", [100, 100, 200, 20], true);
         list.role = "combobox".into();
         let mut tree = vec![list];
-        if self.opens && events.contains("mousedown") && !events.contains(r#"keydown { key: "return""#) {
+        if self.opens > 0 && events.matches("mousedown").count() >= self.opens && !events.contains(r#"keydown { key: "return""#) {
             let mark = events.matches(r#"keydown { key: "down""#).count();
             for (i, name) in ["A", "B", "C", "D"].iter().enumerate() {
                 let mut row = button(name, [100, 130 + 20 * i as i64, 200, 20], true);
@@ -1345,7 +1346,7 @@ impl freefall_client_core::backend::Accessibility for KeysOnlyList {
 
 #[test]
 fn a_list_that_ignores_a_set_value_is_chosen_with_the_keys() {
-    for (opens, option, ok) in [(true, "C", true), (true, "Nope", false), (false, "C", false)] {
+    for (opens, option, ok) in [(1, "C", true), (2, "C", true), (1, "d", true), (1, "Nope", false), (0, "C", false)] {
         let (mut c, mut brain, handles) = session_of(Mode::Background, true, |cfg, b| {
             cfg.platform = Some("windows".into());
             let input = freefall_client_core::fakes::FakeInput::default();

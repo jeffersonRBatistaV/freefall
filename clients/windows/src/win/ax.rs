@@ -13,7 +13,7 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use freefall_client_core::backend::{Accessibility, AxAction, KEYS_ONLY};
+use freefall_client_core::backend::{named_option, Accessibility, AxAction, KEYS_ONLY, NO_OPTION};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -222,7 +222,14 @@ impl WinAx {
 /// A drop-down that only takes one of its options says nothing when it drops
 /// a text: "Elige…" plus "Ana Ruiz" was reported as typed, and the form went
 /// out without it. Tried once more as the whole value, then refused.
-fn choose(uia: &IUIAutomation, live: &IUIAutomationElement, before: &str, text: &str) -> Result<(), String> {
+/// `whole`: the list tells all its options, not only those in view.
+fn choose(
+    uia: &IUIAutomation,
+    live: &IUIAutomationElement,
+    before: &str,
+    text: &str,
+    whole: bool,
+) -> Result<(), String> {
     // SAFETY: ValuePattern on a live, non-password element of the target.
     let value = || unsafe {
         live.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
@@ -259,8 +266,11 @@ fn choose(uia: &IUIAutomation, live: &IUIAutomationElement, before: &str, text: 
     if set.is_ok() && took() {
         return Ok(());
     }
-    if pick(uia, live, text).is_ok_and(|found| found) && took() {
-        return Ok(());
+    match pick(uia, live, text) {
+        Ok(Picked::Yes) if took() => return Ok(()),
+        // Keys would leave it on another option: "Save as" went out as csv.
+        Ok(Picked::NotListed) if whole => return Err(NO_OPTION.into()),
+        _ => {}
     }
     Err("bad_command: the list did not take that text".into())
 }
@@ -312,24 +322,36 @@ fn tell_window(h: HWND, pid: u32) {
     }
 }
 
+enum Picked {
+    Yes,
+    NotListed,
+    /// It showed no options, or the wanted one is disabled.
+    No,
+}
+
 /// Open the list, press the option with that name, close it again.
-fn pick(uia: &IUIAutomation, live: &IUIAutomationElement, text: &str) -> windows::core::Result<bool> {
+fn pick(uia: &IUIAutomation, live: &IUIAutomationElement, text: &str) -> windows::core::Result<Picked> {
     // SAFETY: pattern calls on a live element of the target and its options.
     unsafe {
         let list = live.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)?;
         list.Expand()?;
         let item = VARIANT::from(UIA_ListItemControlTypeId.0);
         let items = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &item)?;
-        let want = text.trim().to_lowercase();
+        let mut end = Picked::No;
         for _ in 0..10 {
             std::thread::sleep(std::time::Duration::from_millis(50));
             let all = live.FindAll(TreeScope_Subtree, &items)?;
+            let mut names = Vec::new();
             for i in 0..all.Length()? {
-                let option = all.GetElement(i)?;
-                if option.CurrentName()?.to_string().trim().to_lowercase() != want {
-                    continue;
-                }
+                names.push(all.GetElement(i)?.CurrentName()?.to_string());
+            }
+            if !names.is_empty() {
+                end = Picked::NotListed;
+            }
+            if let Some(i) = named_option(&names, text) {
+                let option = all.GetElement(i as i32)?;
                 if !option.CurrentIsEnabled()?.as_bool() {
+                    end = Picked::No;
                     break;
                 }
                 if let Ok(p) = option.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
@@ -340,11 +362,11 @@ fn pick(uia: &IUIAutomation, live: &IUIAutomationElement, text: &str) -> windows
                         .Select()?;
                 }
                 let _ = list.Collapse(); // often closed by the choice
-                return Ok(true);
+                return Ok(Picked::Yes);
             }
         }
         let _ = list.Collapse();
-        Ok(false)
+        Ok(end)
     }
 }
 
@@ -419,11 +441,12 @@ impl Accessibility for WinAx {
             None
         };
         let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        let in_libreoffice = self.last.iter().any(|r| r.class_name.starts_with("SAL") && uia::holds(r, e.handle));
         // LibreOffice shows a value set this way and goes on with the old one.
         if matches!(act, UiaAct::SetValue(_))
             && self.background
-            && e.control_type == uia::control::EDIT
-            && self.last.iter().any(|root| root.class_name.starts_with("SAL") && uia::holds(root, e.handle))
+            && e.control_type != uia::control::COMBO_BOX
+            && in_libreoffice
         {
             return Err(KEYS_ONLY.into());
         }
@@ -456,7 +479,7 @@ impl Accessibility for WinAx {
             && e.control_type == uia::control::COMBO_BOX
             && !text.is_empty()
         {
-            choose(&self.uia, &live, current.as_deref().unwrap_or_default(), text)?;
+            choose(&self.uia, &live, current.as_deref().unwrap_or_default(), text, !in_libreoffice)?;
         }
         if matches!(act, UiaAct::SetValue(_)) {
             tell(&live, target.pid as u32);
