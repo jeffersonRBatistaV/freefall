@@ -30,6 +30,23 @@ pub fn filetime(low: u32, high: u32) -> u64 {
     ((high as u64) << 32) | low as u64
 }
 
+/// The window the user works in: the foreground one, or the topmost below it
+/// when that is ours, the desktop or the taskbar. `never`: those last two.
+/// `floats`: always on top, so being above the others says nothing.
+pub fn work_window<'a>(
+    windows: impl Iterator<Item = &'a (isize, WindowInfo)> + Clone,
+    front: isize,
+    own_pid: u32,
+    never: &dyn Fn(isize) -> bool,
+    floats: &dyn Fn(isize) -> bool,
+) -> Option<&'a (isize, WindowInfo)> {
+    let app = move |(h, w): &&(isize, WindowInfo)| {
+        w.on_screen && w.owner.pid != own_pid && w.rect[2] >= 200.0 && w.rect[3] >= 150.0 && !never(*h)
+    };
+    let mut apps = windows.clone().filter(app);
+    apps.find(|(h, _)| *h == front).or_else(|| windows.filter(app).find(|(h, _)| !floats(*h)))
+}
+
 /// One top-level window as EnumWindows reports it, in z-order (topmost first).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RawWindow {
@@ -397,6 +414,28 @@ mod tests {
     #[test]
     fn filetime_joins_the_halves() {
         assert_eq!(filetime(0x0000_0001, 0x01DB_0000), 0x01DB_0000_0000_0001);
+    }
+
+    #[test]
+    fn the_window_in_use_is_found_on_any_screen() {
+        let win = |h: isize, pid: u32, rect: [f64; 4]| {
+            (h, WindowInfo { owner: TargetBinding { pid, start_time: 1 }, rect, on_screen: true })
+        };
+        // Topmost first: our bar and panel, a video on top, the desktop's bar, then apps.
+        let windows = [
+            win(1, 99, [0.0, 0.0, 380.0, 300.0]),
+            win(2, 5, [0.0, 0.0, 400.0, 300.0]),
+            win(3, 6, [0.0, 816.0, 1536.0, 48.0]),
+            win(4, 7, [-1900.0, 0.0, 1200.0, 800.0]),
+            win(5, 8, [100.0, 100.0, 900.0, 700.0]),
+            win(6, 6, [-1920.0, -86.0, 3456.0, 1080.0]),
+        ];
+        let find = |front| work_window(windows.iter(), front, 99, &|h| h == 3 || h == 6, &|h| h <= 2).map(|(h, _)| *h);
+        assert_eq!(find(5), Some(5), "the one in front");
+        assert_eq!(find(1), Some(4), "ours is in front: the last one used, on the left screen");
+        assert_eq!(find(6), Some(4), "the desktop is no app");
+        assert_eq!(find(2), Some(2), "a window that floats counts while it is in use");
+        assert_eq!(work_window(windows[..3].iter(), 1, 99, &|h| h == 3, &|h| h <= 2), None);
     }
 
     #[test]

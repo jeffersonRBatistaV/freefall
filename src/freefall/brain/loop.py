@@ -2394,6 +2394,7 @@ class Brain:
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
             apps=self.usable_apps(),
+            can_open=self.cfg.can_open,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.

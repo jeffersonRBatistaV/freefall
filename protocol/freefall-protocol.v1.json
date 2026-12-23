@@ -312,7 +312,9 @@
         "changed_rect": {"type": "array", "items": {"type": "integer"}, "maxItems": 4},
         "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
         "windows": {"type": "integer", "minimum": 0},
-        "captured": {"type": "number", "description": "When the frame's pixels were captured, on the same client clock as the frame's ts and a command result's at (never later than ts). The brain counts a frame captured after an input's at as showing that input, even when it arrives before the acknowledgement, and never one captured before. Without it the brain counts frames that arrive after the acknowledgement."}
+        "captured": {"type": "number", "description": "When the frame's pixels were captured, on the same client clock as the frame's ts and a command result's at (never later than ts). The brain counts a frame captured after an input's at as showing that input, even when it arrives before the acknowledgement, and never one captured before. Without it the brain counts frames that arrive after the acknowledgement."},
+        "screens": {"type": "array", "maxItems": 8, "description": "Full screen capture on a computer with several displays: the ones this frame does not show, with where each lies from the one it shows and the app in front there (empty for none).",
+          "items": {"type": "object", "required": ["side", "app"], "additionalProperties": false, "properties": {"side": {"type": "string", "enum": ["left", "right", "above", "below"]}, "app": {"type": "string", "maxLength": 80}}}}
       },
       "examples": [{"seq": 17, "width": 1280, "height": 800, "display": 1, "scale": 2, "changed_rect": []}, {"seq": 18, "width": 1280, "height": 800, "display": 1, "scale": 2, "changed_rect": [], "captured": 12.483}]
     },

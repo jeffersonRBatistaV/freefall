@@ -27,6 +27,15 @@ pub trait Capture {
     fn displays(&self) -> Vec<DisplayInfo>;
     /// `[x, y, w, h]` of a display in global points.
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
+    /// The window the user works in: the one in front, or the last one before
+    /// this client's own came forward. None: unknown, the display stays.
+    fn work_window(&self) -> Option<WindowInfo> {
+        None
+    }
+    /// The app in front on a display, by the name `open "Name"` takes.
+    fn app_on(&self, _display: u32) -> Option<String> {
+        None
+    }
     /// Top-level windows with their owning process (for Private mode).
     fn windows(&self) -> Vec<WindowInfo>;
     /// Capture what `plan` allows: its region, masked to `plan.keep` when set.

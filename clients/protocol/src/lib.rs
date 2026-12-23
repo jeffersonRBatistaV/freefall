@@ -233,6 +233,17 @@ pub struct FrameMeta {
     /// showing it, even when the frame arrives before the acknowledgement.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub captured: Option<f64>,
+    /// Full screen on a PC with several displays: the ones not in the picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screens: Option<Vec<Screen>>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Screen {
+    /// Where it lies from the one in the picture: left, right, above, below.
+    pub side: String,
+    /// The app in front there, "" for none.
+    pub app: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

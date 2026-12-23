@@ -347,7 +347,7 @@ fn companion(app: &AppHandle, at: Option<(f64, f64)>, line: &str) {
     let Some(overlay) = app.get_webview_window("overlay") else { return };
     let payload = match at {
         Some((x, y)) => {
-            let (ox, oy, scale) = origin(&overlay);
+            let (ox, oy, scale) = origin(&overlay, Some((x, y)));
             let _ = overlay.show();
     unseen(&overlay);
             Companion {
@@ -374,7 +374,7 @@ fn draw(app: &AppHandle, d: &Drawing) {
         return;
     }
     let Some(overlay) = app.get_webview_window("overlay") else { return };
-    let (ox, oy, scale) = origin(&overlay);
+    let (ox, oy, scale) = origin(&overlay, d.points.first().map(|p| (p[0], p[1])));
     let mut d = d.clone();
     for p in &mut d.points {
         *p = [(p[0] - ox) / scale, (p[1] - oy) / scale];
@@ -398,14 +398,24 @@ fn caption(app: &AppHandle, text: &str) {
     let _ = app.emit_to("overlay", "heard", if seen { "" } else { text });
 }
 
-/// The overlay's monitor: its corner in screen pixels and its scale.
-fn origin(overlay: &tauri::WebviewWindow) -> (f64, f64, f64) {
-    overlay
-        .current_monitor()
-        .ok()
-        .flatten()
-        .map(|m| (m.position().x as f64, m.position().y as f64, m.scale_factor()))
-        .unwrap_or((0.0, 0.0, 1.0))
+/// The overlay on the monitor that shows this global point (it covers one at
+/// a time): that monitor's corner in screen pixels and its scale. What was
+/// drawn for another screen is wiped when it moves.
+fn origin(overlay: &tauri::WebviewWindow, at: Option<(f64, f64)>) -> (f64, f64, f64) {
+    let there = at.and_then(|(x, y)| {
+        overlay.available_monitors().ok()?.into_iter().find(|m| {
+            let (p, s) = (m.position(), m.size());
+            x >= p.x as f64 && y >= p.y as f64 && x < p.x as f64 + s.width as f64 && y < p.y as f64 + s.height as f64
+        })
+    });
+    let Some(m) = there.or_else(|| overlay.current_monitor().ok().flatten()) else { return (0.0, 0.0, 1.0) };
+    if overlay.outer_position().is_ok_and(|p| p != *m.position()) {
+        let _ = overlay.emit_to("overlay", "draw", Drawing { shape: "clear".into(), ..Default::default() });
+        let _ = overlay.set_position(*m.position());
+        // After the move: Windows resizes it for the new screen's scale.
+        let _ = overlay.set_size(*m.size());
+    }
+    (m.position().x as f64, m.position().y as f64, m.scale_factor())
 }
 
 fn send(shared: &Shared, cmd: Command) -> Result<(), String> {

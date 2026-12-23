@@ -17,6 +17,9 @@ pub const FIXTURE_SIZE: [u32; 2] = [1280, 800];
 
 pub struct FakeCapture {
     pub display: DisplayInfo,
+    /// A second screen, and the window in use.
+    pub second: Option<DisplayInfo>,
+    pub work: Rc<RefCell<Option<WindowInfo>>>,
     pub windows: Vec<WindowInfo>,
     /// The owner the next frames report (Private mode). None = full screen.
     pub owner: Option<TargetBinding>,
@@ -37,6 +40,8 @@ impl FakeCapture {
                 scale: 1.0,
                 origin: [0.0, 0.0],
             },
+            second: None,
+            work: Rc::default(),
             windows: Vec::new(),
             owner: None,
             grabs: Rc::new(RefCell::new(0)),
@@ -54,15 +59,17 @@ impl Default for FakeCapture {
 
 impl Capture for FakeCapture {
     fn displays(&self) -> Vec<DisplayInfo> {
-        vec![self.display.clone()]
+        std::iter::once(&self.display).chain(&self.second).cloned().collect()
     }
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
-        (display == self.display.id).then_some([
-            self.display.origin[0],
-            self.display.origin[1],
-            self.display.width_pt,
-            self.display.height_pt,
-        ])
+        let d = self.displays().into_iter().find(|d| d.id == display)?;
+        Some([d.origin[0], d.origin[1], d.width_pt, d.height_pt])
+    }
+    fn work_window(&self) -> Option<WindowInfo> {
+        self.work.borrow().clone()
+    }
+    fn app_on(&self, display: u32) -> Option<String> {
+        Some(format!("app{display}"))
     }
     fn windows(&self) -> Vec<WindowInfo> {
         let opened = self.opens.iter().filter(|_| *self.grabs.borrow() > 0);

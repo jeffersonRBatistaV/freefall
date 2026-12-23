@@ -123,6 +123,7 @@ fn client_payloads_fit_the_spec() {
             region: Some([0.0; 4]),
             windows: Some(1),
             captured: Some(0.5),
+            screens: Some(vec![freefall_client_core::protocol::Screen { side: "left".into(), app: "x".into() }]),
         },
     );
     keys_fit(&s, "CommandResults", &CommandResults { results: vec![] });

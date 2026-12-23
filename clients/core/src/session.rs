@@ -562,6 +562,20 @@ impl<T: Transport> Client<T> {
                 *display = now;
             }
         }
+        // Full screen shows one display: the one with the window in use, not
+        // always the first (live: the app was on the second screen and every
+        // picture showed the other one).
+        let displays = self.b.capture.displays();
+        if let CaptureScope::FullScreen { display } = &mut self.cfg.scope
+            && displays.len() > 1
+        {
+            let work = self.b.capture.work_window();
+            if let Some(now) = work.and_then(|w| privacy::private_display(w.owner, &displays, std::slice::from_ref(&w))) {
+                *display = now;
+            } else if !displays.iter().any(|d| d.id == *display) {
+                *display = displays[0].id; // unplugged
+            }
+        }
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
         let windows = self.b.capture.windows();
@@ -606,6 +620,20 @@ impl<T: Transport> Client<T> {
         self.t
             .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
         let private = plan.keep.is_some();
+        let screens = if private || displays.len() < 2 {
+            None
+        } else {
+            let others = displays.iter().filter(|d| d.id != display);
+            Some(
+                others
+                    .map(|d| {
+                        let at = privacy::side(bounds, [d.origin[0], d.origin[1], d.width_pt, d.height_pt]);
+                        let app = self.b.capture.app_on(d.id).unwrap_or_default();
+                        crate::protocol::Screen { side: at.into(), app: app.chars().take(80).collect() }
+                    })
+                    .collect(),
+            )
+        };
         let meta = FrameMeta {
             seq,
             width: frame.width,
@@ -616,6 +644,7 @@ impl<T: Transport> Client<T> {
             region: private.then_some(plan.region),
             windows: plan.windows,
             captured: Some(captured),
+            screens,
         };
         self.send(ev::FRAME_META, &meta)?;
         self.frames.push_back((

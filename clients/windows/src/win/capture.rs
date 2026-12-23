@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Capture, Frame};
-use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
+use freefall_client_core::privacy::{self, CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
@@ -478,6 +478,17 @@ impl Capture for WinCapture {
         ])
     }
 
+    fn work_window(&self) -> Option<WindowInfo> {
+        probe::work_window(&|_| true)
+    }
+
+    fn app_on(&self, display: u32) -> Option<String> {
+        let displays = self.displays();
+        let here = |w: &WindowInfo| privacy::private_display(w.owner, &displays, std::slice::from_ref(w)) == Some(display);
+        let path = probe::image_path(probe::work_window(&here)?.owner.pid)?;
+        Some(std::path::Path::new(&path).file_stem()?.to_string_lossy().into_owned())
+    }
+
     fn windows(&self) -> Vec<WindowInfo> {
         probe::windows().into_iter().map(|(_, w)| w).collect()
     }
@@ -539,5 +550,24 @@ impl Capture for WinCapture {
             .collect();
         let img = frame::composite(plan.region, &layers);
         self.encode(img, Some(target))
+    }
+}
+
+#[cfg(test)]
+mod screens {
+    use super::*;
+
+    /// On this computer, by hand: `-- --ignored --nocapture the_screen_in_use`.
+    /// Reads which screen has the window in use; captures nothing.
+    #[test]
+    #[ignore = "needs a desktop with windows open"]
+    fn the_screen_in_use() {
+        let capture = WinCapture::new(None).unwrap();
+        let displays = capture.displays();
+        let work = capture.work_window();
+        let on = work.and_then(|w| privacy::private_display(w.owner, &displays, std::slice::from_ref(&w)));
+        println!("in use: {on:?} of {:?}", displays.iter().map(|d| (d.id, d.origin, d.width_pt)).collect::<Vec<_>>());
+        println!("an app on each: {:?}", displays.iter().map(|d| capture.app_on(d.id).is_some()).collect::<Vec<_>>());
+        assert!(on.is_some());
     }
 }

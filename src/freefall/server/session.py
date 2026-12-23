@@ -26,7 +26,7 @@ from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
-from ..brain.prompt import BACKGROUND_HINT, LONG_TASK_HINT, LONG_TASK_TURNS
+from ..brain.prompt import BACKGROUND_HINT, LONG_TASK_HINT, LONG_TASK_TURNS, plain_note
 from ..commands import PIXELS
 from ..config import split_spec
 from .. import learned
@@ -785,6 +785,12 @@ class Session:
                         f.meta.update(
                             {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
                         )
+                        if isinstance(d.get("screens"), list):
+                            f.meta["screens"] = [
+                                (x["side"], plain_note(str(x.get("app") or ""))[:80])
+                                for x in d["screens"][:8]
+                                if isinstance(x, dict) and x.get("side") in ("left", "right", "above", "below")
+                            ]
                         # When the pixels were captured (client clock). Only a
                         # real time at or before the frame's own `ts` counts:
                         # _settle trusts it to place the frame after an input.

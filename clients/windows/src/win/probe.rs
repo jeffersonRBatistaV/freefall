@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GW_OWNER, GetAncestor, GetWindow, EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, GetForegroundWindow, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -219,6 +219,18 @@ fn raw_window(h: HWND) -> RawWindow {
 /// Visible top-level windows with their app instance, topmost first.
 pub fn windows() -> Vec<(isize, WindowInfo)> {
     winlist::window_infos(&raw_windows(), &start_time)
+}
+
+/// The window in use among those `on` accepts (winlist::work_window).
+pub fn work_window(on: &dyn Fn(&WindowInfo) -> bool) -> Option<WindowInfo> {
+    // SAFETY: no arguments; a null handle matches no window.
+    let front = unsafe { GetForegroundWindow() }.0 as isize;
+    let never = |h: isize| winlist::is_shell_window(&class_name(hwnd(h)));
+    // SAFETY: a stale handle yields 0.
+    let floats = |h: isize| unsafe { GetWindowLongPtrW(hwnd(h), GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+    let all = windows();
+    winlist::work_window(all.iter().filter(|(_, w)| on(w)), front, std::process::id(), &never, &floats)
+        .map(|(_, w)| w.clone())
 }
 
 /// The real process probe for the frame guard.

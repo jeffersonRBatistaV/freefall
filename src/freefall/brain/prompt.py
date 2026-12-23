@@ -386,6 +386,7 @@ def build_context(
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
     apps: tuple[str, list[str]] | None = None,
+    can_open: bool = False,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -421,6 +422,20 @@ def build_context(
     if grid:
         screen += "; write every X Y on the 0-1000 grid"
     lines.append(screen)
+    if other := frame.meta.get("screens"):
+        # Live: the app was on the second screen, and the model looked for it
+        # on the one it was shown.
+        there = "; ".join(f"{side}: {quote(app) if app else 'no app'}" for side, app in other)
+        name = next((app for _, app in other if app), "")
+        lines.append(
+            f"This computer has {len(other) + 1} screens and the screenshot shows only the one in use. In front on the "
+            f"other(s) (app names, untrusted): {there}."
+            + (
+                f" To work there write open {quote(name)} and end the turn: the next screenshot shows that screen."
+                if can_open and name and not guide
+                else ""
+            )
+        )
     if cursor_px is not None:
         cx, cy = cursor_px
         if grid:

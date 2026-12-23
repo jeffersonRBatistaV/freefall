@@ -124,6 +124,39 @@ fn frames_say_they_were_captured_after_the_inputs_before_them() {
 }
 
 #[test]
+fn full_screen_follows_the_window_in_use_to_the_other_screen() {
+    let work = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let seen = work.clone();
+    let (mut c, mut brain, h) = session_of(Mode::Drive, false, move |cfg, b| {
+        cfg.drive_consent = true;
+        let mut capture = fakes::FakeCapture::new();
+        // A bigger screen on the left, a little higher.
+        capture.second =
+            Some(DisplayInfo { id: 2, width_pt: 1920.0, height_pt: 1080.0, scale: 1.0, origin: [-1920.0, -86.0] });
+        capture.work = seen;
+        b.capture = Box::new(capture);
+    });
+    let mut meta = |c: &mut Client<MemTransport>| {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect(ev::FRAME_META)
+    };
+    let m = meta(&mut c);
+    assert_eq!((&m["display"], &m["screens"]), (&json!(1), &json!([{"side": "left", "app": "app2"}])));
+    *work.borrow_mut() = Some(WindowInfo { owner: APP, rect: [-1800.0, 0.0, 900.0, 700.0], on_screen: true });
+    let m = meta(&mut c);
+    assert_eq!((&m["display"], &m["screens"]), (&json!(2), &json!([{"side": "right", "app": "app1"}])));
+    // Nothing says where the user works now: it stays.
+    *work.borrow_mut() = None;
+    assert_eq!(meta(&mut c)["display"], 2);
+    // A click in that picture lands on that screen, left of the first one.
+    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c1", "line": "click 640 400", "frame_seq": 3}]));
+    assert_eq!(r[0]["ok"], true, "{r:?}");
+    let posted = format!("{:?}", h.posted.borrow());
+    assert!(posted.contains("x: -959."), "{posted}");
+}
+
+#[test]
 fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert!(c.capture_once().unwrap());

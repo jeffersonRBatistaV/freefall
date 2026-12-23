@@ -209,6 +209,9 @@ pub struct FrameMeta {
     /// command result's `at` (never later than `ts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured: Option<f64>,
+    /// The displays a full-screen frame does not show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screens: Option<Vec<crate::Screen>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

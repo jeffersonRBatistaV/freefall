@@ -104,6 +104,17 @@ pub fn private_display(binding: TargetBinding, displays: &[DisplayInfo], windows
     None
 }
 
+/// Where a display lies from another, for the model: "left of it".
+pub fn side(from: [f64; 4], to: [f64; 4]) -> &'static str {
+    let (dx, dy) = (to[0] + to[2] / 2.0 - from[0] - from[2] / 2.0, to[1] + to[3] / 2.0 - from[1] - from[3] / 2.0);
+    match (dx.abs() >= dy.abs(), dx < 0.0, dy < 0.0) {
+        (true, true, _) => "left",
+        (true, false, _) => "right",
+        (false, _, true) => "above",
+        (false, _, false) => "below",
+    }
+}
+
 /// Decide what one frame may show.
 pub fn plan_capture(
     scope: &CaptureScope,
