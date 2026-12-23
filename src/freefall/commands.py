@@ -71,6 +71,7 @@ VERBS = {
     "read",
     "process",
     "repeat",
+    "watch",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
@@ -435,6 +436,12 @@ def parse_line(
         if what is None:
             return bad('read takes nothing or a word to look for: read "Ana Ruiz"') if verb_word.islower() and '"' in rest else None
         return Command("read", {"text": (what[1] or "").strip()}, raw, index)
+
+    if verb == "watch":
+        what = re.fullmatch(r'"([^"]{1,60})"\s*', rest)
+        if what is None or not what[1].strip():
+            return bad('watch needs a name for the process: watch "New client"') if verb_word.islower() and '"' in rest else None
+        return Command("watch", {"name": what[1].strip()}, raw, index)
 
     if verb in ("process", "repeat"):
         if verb == "process" and rest.strip().lower() == "end":

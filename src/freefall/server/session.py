@@ -53,7 +53,7 @@ from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..thinker import Thinker, spec_for
-from ..elements import ElementStore
+from ..elements import ElementStore, parse_table
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import permits, routines
@@ -1156,6 +1156,7 @@ class Session:
             files=self.file_maker(self.thinker_spec(provider) or provider or cfg.provider) if planning and not guide else None,
             reader=self.window_text if planning and not guide and "ax.text" in self.capabilities else None,
             thinker=self.thinker(provider) if planning and not guide else None,
+            watcher=self.user_clicks if planning and not guide and "ax.clicks" in self.capabilities else None,
             processes=self.processes() if planning and not guide and self.element_tables else None,
             elements=self.elements if self.element_tables else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
@@ -1908,6 +1909,29 @@ class Session:
         reply = await self.request(key, "ax.query", 10.0, query_id=key, text=True)
         text = reply.get("text") if reply else None
         return text if isinstance(text, str) else ""
+
+    async def user_clicks(self):
+        """(the elements, [(what the user pressed, the elements then)]) of the
+        target app, while they show how a process is done; None: no answer."""
+        key = "ax_" + uuid.uuid4().hex
+        reply = await self.request(key, "ax.query", 5.0, query_id=key, clicks=True)
+        if not reply or not isinstance(reply.get("frame"), list):
+            return None
+
+        def table(rows):
+            rows = [{**e, "n": n} for n, e in enumerate(rows or [], 1) if isinstance(e, dict)]
+            return parse_table(dict(table="watch", frame_seq=0, frame=reply["frame"], elements=rows)).elements
+
+        try:
+            clicks = []
+            for c in (reply.get("clicks") or [])[:50]:
+                then = table(c["elements"])
+                if el := next(iter(table([c["element"]]).values()), None):
+                    clicks.append((el, then))
+            return table(reply.get("elements")), clicks
+        except (ValueError, KeyError, TypeError) as exc:
+            log(f"watch: {exc}")
+            return None
 
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard

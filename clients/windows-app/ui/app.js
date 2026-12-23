@@ -411,6 +411,7 @@ function handleAgent(e) {
       if (e.label === "Thinking") now(t("thinking"));
       if (e.label === "Learned") showLearned(e.detail);
       if (e.label === "Sorting files") now(t("sorting"));
+      if (e.label === "Watching you") now(t("watching"));
       if (e.label === "Files moved") showMoved(e.detail);
       if (e.label === "Sorting files" && e.detail) filesStep(e.detail);
       if (e.label === "Summary" && e.detail) { feed(el("div", { class: "reply" }, e.detail)); speak(e.detail); }

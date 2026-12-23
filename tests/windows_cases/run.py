@@ -128,6 +128,19 @@ CASES = {
         lambda s, files: s["rows"] == [[n, n.split()[0].lower() + "@x.com", p, "sí"] for n, p in
                                        [("Ana Ruiz", "Oro"), ("Luis Gil", "Plata"), ("Eva Sol", "Oro"), ("Teo Paz", "Plata")]],
     ),
+    "mirando": (  # the user does the first row, Freefall the others
+        "mira cómo doy de alta un cliente y luego da de alta a Luis Gil, luis@x.com, Plata y a Eva Sol, eva@x.com, Oro",
+        [
+            f'open "{SITE}proceso&demo=1"',
+            '{text "Clientes"}watch "Alta de cliente"',
+            'repeat "Alta de cliente" "Luis Gil" "luis@x.com" "Plata"\nrepeat "Alta de cliente" "Eva Sol" "eva@x.com" "Oro"',
+            'done "Los dos"',
+        ],
+        "background",
+        None,
+        lambda s, files: s["rows"] == [[n, n.split()[0].lower() + "@x.com", p, "sí"] for n, p in
+                                       [("Ana Ruiz", "Oro"), ("Luis Gil", "Plata"), ("Eva Sol", "Oro")]],
+    ),
     "archivos": (
         "ordena mi carpeta Descargas: los PDF en una carpeta y las fotos en otra",
         [
@@ -227,16 +240,22 @@ class Site(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
-        self.wfile.write((HERE / "page.html").read_bytes())
+        self.wfile.write(b"1" if watched["on"] else b"0") if self.path == "/watching" else self.wfile.write((HERE / "page.html").read_bytes())
 
     def do_POST(self):
         global state
         got = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path in ("/press", "/shown"):
+            watched["inbox"].write_text("/click {} {}\n".format(*got) if got else "listo\n", "utf-8")
+            got = {}
         if got.get("kind") in CASES or got.get("kind") == "inicio":
             state = got
             asked.append(f"t={time.time():.1f}\npage: {json.dumps(got, ensure_ascii=False)}")
         self.send_response(200)
         self.end_headers()
+
+
+watched = {"on": False, "inbox": None}  # case "mirando"
 
 
 def events(path: Path, start: int) -> list[dict]:
@@ -340,11 +359,13 @@ def one(name: str) -> tuple[bool, str]:
                 break
         time.sleep(4)
         start, t0 = len(events(log, 0)), time.time()
+        watched.update(on=False, inbox=inbox)
         inbox.write_text(request + "\n", "utf-8")
         how, got = "timeout", []
         while time.time() - t0 < 120:
             time.sleep(0.5)
             got = events(log, start)
+            watched["on"] = any(e["kind"] == "label" and e["label"] == "Watching you" for e in got)
             if over := [e for e in got if e["kind"] == "task" and e["state"] not in ("active", "queued")]:
                 how = over[-1]["state"]
                 break
@@ -361,7 +382,7 @@ def one(name: str) -> tuple[bool, str]:
         if name == "archivos":  # told while it works, with Undo even if stopped
             told = [e["label"] for e in got if e["kind"] == "label"]
             ok = ok and "Files moved" in told and told.count("Sorting files") >= 3
-        if name in ("proceso", "a_mano"):  # each row looked at, and the bad one told
+        if name in ("proceso", "a_mano", "mirando"):  # each row looked at, and the bad one told
             told = asked[-1]
             ok = ok and "was not checked" not in told and ("NOT CONFIRMED" in told) == (name == "proceso")
         if guide:

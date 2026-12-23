@@ -287,6 +287,8 @@ pub struct AxResult {
     pub frame: Option<[u32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clicks: Option<Vec<crate::UserClick>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

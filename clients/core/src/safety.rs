@@ -59,6 +59,9 @@ pub enum UserEventKind {
     KeyUp,
     MouseDown,
     MouseUp,
+    /// The left button went down there (global pixels) on a window of that
+    /// process: only for a session that watches the user show a process.
+    Click { x: i32, y: i32, pid: u32 },
     MouseMove,
     Scroll,
 }
@@ -129,7 +132,7 @@ impl InputArbiter {
                     Decision::Ignore
                 }
             }
-            UserEventKind::KeyUp | UserEventKind::MouseUp => Decision::Ignore,
+            UserEventKind::KeyUp | UserEventKind::MouseUp | UserEventKind::Click { .. } => Decision::Ignore,
         }
     }
 }

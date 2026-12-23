@@ -144,6 +144,7 @@ COMMITS = re.compile(
     r"\s*(enviar|emitir|guardar|confirmar|reservar|comprar|pagar|publicar|registrar|crear|aceptar|finalizar|terminar|tramitar|"
     r"send|submit|save|confirm|book|buy|pay|publish|post|register|create|place|finish|issue)\b", re.I
 )
+WATCH_S = 900.0  # for the user to show one row
 ROW_STEP_S = 6.0  # for the control of a step to show up
 MAX_NOTES = 200  # of the task, read for the prompt (prompt.kept_notes picks)
 SAME_SCREEN_TURNS = 3
@@ -226,7 +227,7 @@ def keeps_app(
         return False
     if v in ("move", "scroll"):
         return "x" not in a or isinstance(hit, dict)
-    if v in ("wait", "say", "note", "point", "inspect", "type", "file", "folder", "rename", "read", "process", "repeat"):
+    if v in ("wait", "say", "note", "point", "inspect", "type", "file", "folder", "rename", "read", "process", "repeat", "watch"):
         return True
     if v in ("click", "double", "el_focus", "el_type", "el_press"):
         el = a.get("element") if v.startswith("el_") else hit
@@ -619,6 +620,7 @@ class Brain:
         reader=None,
         thinker=None,
         processes=None,
+        watcher=None,
         elements=None,
         app_notes=None,
         front_app: FrontApp | None = None,
@@ -664,6 +666,7 @@ class Brain:
         self.reader = reader
         # Taught processes by name (tasks/process.py); None = not in this session.
         self.processes = processes
+        self.watcher = watcher  # what the user presses, while they show a process
         self.taught: list = []  # by this run
         self._teaching = None
         self._by_hand = process.ByHand()
@@ -1785,6 +1788,11 @@ class Brain:
                 assessment.cancel()  # nothing on the screen is touched
             await self._read(cmd, timing)
             return
+        if cmd.verb == "watch":
+            if assessment is not None:
+                assessment.cancel()  # Freefall only looks
+            await self._watch(cmd, timing)
+            return
         if cmd.verb in ("process", "repeat"):
             if assessment is not None:
                 assessment.cancel()  # each step of a row is gated on its own
@@ -2179,6 +2187,42 @@ class Brain:
             self._end_line(cmd, timing, f"process {quote(name)}", "error", f"process {quote(name)}: {exc}")
             return
         self._end_line(cmd, timing, f"process {quote(name)}", "ok: watching the first row")
+
+    async def _watch(self, cmd: Command, timing: ActionTiming) -> None:
+        """The user does one row; what they did becomes a process."""
+        timing.extra["verdict"] = "allow"
+        name, shown = cmd.args["name"], f"watch {quote(cmd.args['name'])}"
+        if self.watcher is None or self.processes is None or self.cfg.dry_run:
+            self._end_line(cmd, timing, shown, "error: not available", f"{shown}: this session cannot watch. Ask the user to tell the steps instead.")
+            return
+        await self._settle()
+        seen, steers, until = process.Shown(), self._steers, self.clock.now() + WATCH_S
+        missed = 0
+        while self._steers == steers and not self._stopping() and self.clock.now() < until and missed < 20:
+            got = await self.watcher()
+            if got is None:
+                missed += 1
+            else:
+                missed = 0
+                elements, clicks = got
+                for el, then in clicks:
+                    seen.pressed(el, then)
+                seen.look(elements)
+                seen.text = await self.window_text()
+            await asyncio.sleep(0.3)
+        try:
+            made, values = seen.finish(name, await self._text_after(seen.before))
+        except process.ProcessError as exc:
+            self._end_line(cmd, timing, shown, "error: nothing learned", f"{shown}: it could not be learned: {exc}. Tell the user, and that they can show it again pressing the buttons with the mouse.")
+            return
+        self.processes[made.name.casefold()] = made
+        self.taught.append(made)
+        self._rows.add((made.name.casefold(), *values))
+        self._end_line(
+            cmd, timing, shown, f"ok: learned, {len(made.steps)} steps",
+            f"The user showed the process {quote(name)} and that row is done. For another row: {made.line()}. If they gave more rows, "
+            "do them now; if not, write done and tell them its name and the data it needs for each row.",
+        )
 
     async def _text_after(self, before: str) -> str:
         """The window once it shows something new: a page may still be saving."""
@@ -2826,6 +2870,7 @@ class Brain:
             folders=self.folders is not None,
             reads=self.reader is not None,
             processes=self.processes is not None,
+            watches=self.watcher is not None,
             draw=self.cfg.draw,
             drawing=may_draw(self.task, self.cfg.language),
             draw_visible=self.cfg.draw_visible,

@@ -29,6 +29,9 @@ MARK, END = "\ue000", "\ue001"  # around the number of a value
 _MARKED = re.compile(f"{MARK}(\\d+){END}")
 _NUMBER = re.compile(r"\d[\d.,:/]*")
 TICKS = frozenset({"checkbox", "radiobutton", "radio button", "check box", "toggle button"})
+# A field is "field" on Windows, "entry" on Linux.
+_TEXT = frozenset({"field", "entry", "textfield", "textarea", "searchfield"})
+_FIELDS = _TEXT | {"combobox", "popupbutton"}
 _ARROWS = re.compile(r"press (?:down|up|return|enter|home|end|tab)")
 NAME = "process.json"
 
@@ -290,7 +293,7 @@ def tidy(steps: list[dict | None], now: dict) -> list[dict | None]:
             continue
         kind, after = role(s), rest[0] if rest else None
         typed = after and after["do"] == "line" and after["line"].startswith('type "')
-        if typed and kind in ("textfield", "textarea", "searchfield", "combobox"):
+        if typed and kind in _FIELDS:
             out.append({**s, "do": "type", "text": _unquote(after["line"].removeprefix("type "))})
             i += 1
             continue
@@ -342,3 +345,79 @@ def find(step: dict, values: list[str], elements: dict) -> tuple[int, dict] | No
     if len(same) != step["of"] or same[step["nth"]][1].get("enabled") is False:
         return None
     return same[step["nth"]]
+
+
+_ADDRESS = re.compile(r"address|direcci[oó]n|omnibox", re.I)
+_URLISH = re.compile(r"\S+[.:/]\S+")
+
+
+class Shown:
+    """A row the user does while Freefall watches. What they typed is read from
+    the fields, once it is there: no key is ever recorded, and a password field
+    tells no value. What they pressed comes from the client."""
+
+    def __init__(self) -> None:
+        self.values: dict[tuple, str] = {}
+        self.steps: list[dict] = []
+        self.at, self.before, self.text = 0, "", ""
+
+    def look(self, elements: dict) -> None:
+        now = {}
+        for el in elements.values():
+            name, kind = element_name(el), role(el)
+            if not name or (kind not in _FIELDS and kind not in TICKS) or el.get("role") in SECURE_ROLES:
+                continue
+            value = str(el.get("value") or "")
+            if _ADDRESS.search(name) and _URLISH.fullmatch(value):
+                continue  # where the browser is, not something typed
+            now.setdefault((el["role"], name), (el, value))
+        for key, (el, value) in now.items():
+            old = self.values.get(key)
+            if old is not None and value != old and (value or kind_of(key) in TICKS):
+                self._changed(el, old, value, elements)
+        # A field that went away starts again when it comes back.
+        self.values = {k: v for k, (_, v) in now.items()}
+
+    def _changed(self, el: dict, old: str, value: str, elements: dict) -> None:
+        tick = role(el) in TICKS
+        i = next((i for i, s in enumerate(self.steps) if i >= self.at and s["role"] == el["role"] and s["label"] == element_name(el)), None)
+        if tick:
+            if i is not None:
+                del self.steps[i]  # pressed again: as it was
+                return
+            self.steps.append(step_of(Command("el_press", {"element": el}, "", 0), {**el, "value": old}, elements))
+            return
+        # The option of a drop-down is told by the value it left.
+        if self.steps and self.steps[-1]["do"] == "press" and self.steps[-1]["label"] == value:
+            self.steps.pop()
+        if i is not None and i < len(self.steps):
+            self.steps[i]["text"] = value
+        else:
+            self.steps.append(step_of(Command("el_type", {"element": el, "text": value}, "", 0), el, elements))
+
+    def pressed(self, el: dict, elements: dict) -> None:
+        self.look(elements)
+        if role(el) in _FIELDS or role(el) in TICKS or not element_name(el) or len(self.steps) >= MAX_STEPS:
+            return
+        self.at, self.before = len(self.steps), self.text
+        self.steps.append(step_of(Command("el_press", {"element": el}, "", 0), el, elements))
+
+    def finish(self, name: str, after: str) -> tuple[Process, list[str]]:
+        steps, values, names = [], [], []
+        for s in self.steps:
+            s = dict(s)
+            if s["do"] == "type":
+                values.append(s["text"])
+                names.append(s["label"][:60])
+                s["text"] = f"{MARK}{len(values) - 1}{END}"
+            steps.append(s)
+        if not any(s["do"] == "press" for s in steps):
+            raise ProcessError("no button of this window was pressed with the mouse")
+        if not 0 < len(values) <= MAX_VALUES:
+            raise ProcessError("nothing was typed or chosen in a field that has a name")
+        fields = [n if names.count(n) == 1 else f"{n} {names[: i + 1].count(n)}" for i, n in enumerate(names)]
+        return Process(name, fields, steps, proof_of(self.at, values, self.before, after)), values
+
+
+def kind_of(key: tuple) -> str:
+    return role({"role": key[0]})

@@ -8,13 +8,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::safety::UserEvent;
-use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+use freefall_client_core::safety::{UserEvent, UserEventKind};
+use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_QUIT, WindowFromPoint,
 };
 
 use crate::hooks::{self, Pumped};
@@ -102,10 +102,26 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
         let own = ours(unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(m.pt) });
         if !own {
             forward(hooks::mouse(wparam.0 as u32, m.dwExtraInfo, now()));
+            if wparam.0 as u32 == WM_LBUTTONDOWN && m.dwExtraInfo == 0 {
+                click(m.pt.x, m.pt.y);
+            }
         }
     }
     // SAFETY: as above.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Where the user pressed: the session drops it unless it was asked to watch.
+fn click(x: i32, y: i32) {
+    // SAFETY: plain window queries.
+    let pid = unsafe { super::probe::pid_of(WindowFromPoint(POINT { x, y })) };
+    forward(Some(UserEvent { kind: UserEventKind::Click { x, y, pid }, tag: 0, t: now() }));
+}
+
+/// Tests on the desktop nobody sees, where no hook hears a mouse.
+#[cfg(debug_assertions)]
+pub fn test_click(x: i32, y: i32) {
+    click(x, y);
 }
 
 pub struct Monitor {

@@ -6,11 +6,11 @@ import pytest
 
 from freefall.commands import Command, Rejected, parse_line
 from freefall.learned import Learned
-from freefall.tasks.process import ByHand, Process, ProcessError, Teaching, fill, find, mark, step_of
+from freefall.tasks.process import ByHand, Process, ProcessError, Shown, Teaching, fill, find, mark, step_of
 from test_brain import make
 
 ROW = ["Ana Ruiz", "ana@x.com", "3"]
-NAME = {"role": "AXTextField", "title": "Nombre", "value": ""}
+NAME = {"role": "field", "title": "Nombre", "value": ""}
 MAIL = {"role": "AXTextField", "title": "Correo"}
 TICK = {"role": "AXCheckBox", "title": "Avisos", "value": "off"}
 THREE = {"role": "AXRow", "title": "3"}
@@ -149,3 +149,25 @@ def test_the_same_form_filled_in_another_way_is_the_same():
         if n:
             p, got = by.learn("")
             assert p.fields == (["Nombre", "Plan"]) and got[0] == [["Ana", "Oro"], ["Luis", "Plata"]][n - 1]
+
+
+def test_a_row_the_user_does_is_learned_from_what_the_fields_hold():
+    new, plan = {"role": "AXButton", "title": "Nuevo"}, {"role": "AXComboBox", "title": "Plan", "value": "Básico"}
+    bar = {"role": "AXTextField", "title": "Address and search bar", "value": "a.com/1"}
+    secret = {"role": "AXSecureTextField", "title": "Clave"}
+    form = lambda n, p, on: {1: {**NAME, "value": n}, 2: {**plan, "value": p}, 3: {**TICK, "value": on}, 4: SAVE, 5: bar, 6: secret}
+    s = Shown()
+    s.look({1: new, 5: bar})
+    s.pressed(new, {1: new, 5: bar})
+    for n, p, on in (("", "Básico", "off"), ("An", "Básico", "off"), ("Ana", "Básico", "off"), ("Ana", "Oro", "off")):
+        s.look({**form(n, p, on), 5: {**bar, "value": "a.com/2"}})
+    s.text = "lista"
+    s.pressed(SAVE, form("Ana", "Oro", "on"))  # the tick came with the press
+    s.look({1: new})
+    p, values = s.finish("Alta", "lista\nAna | Oro")
+    assert values == ["Ana", "Oro"] and p.fields == ["Nombre", "Plan"]
+    assert [(x["do"], x["label"]) for x in p.steps] == [("press", "Nuevo"), ("type", "Nombre"), ("type", "Plan"), ("press", "Avisos"), ("press", "Guardar")]
+    assert p.steps[3]["was"] == "off" and p.proof == {"at": 4, "values": [0, 1], "lines": []}
+    assert "Ana" not in p.payload()
+    with pytest.raises(ProcessError, match="button"):
+        Shown().finish("x", "")

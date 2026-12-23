@@ -1760,6 +1760,14 @@ fn main() {
                             }
                         } else if line == "/live" || line == "/live off" {
                             let _ = live_mode(h.clone(), line == "/live");
+                        } else if let Some(at) = line.strip_prefix("/click ") {
+                            // The user's mouse, which no hook hears on an unseen desktop.
+                            #[cfg(debug_assertions)]
+                            if let Some((x, y)) = at.split_once(' ').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
+                                freefall_windows::win::monitor::test_click(x, y);
+                            }
+                            #[cfg(not(debug_assertions))]
+                            let _ = at;
                         } else if line == "/stop" {
                             let _ = send(&h.state::<Shared>(), Command::Stop);
                         } else {

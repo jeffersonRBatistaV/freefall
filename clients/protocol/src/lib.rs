@@ -100,6 +100,8 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
 /// Answers `ax.query` with `text`: the whole text of the front window.
 pub const AX_TEXT: &str = "ax.text";
+/// Answers `ax.query` with `clicks`: what the user pressed since the last one.
+pub const AX_CLICKS: &str = "ax.clicks";
 /// A full-screen client that lists the frontmost app's elements with each
 /// frame (only what the frame shows): the brain then takes its tables.
 pub const FRONT_ELEMENTS: &str = "ax.elements.front";
@@ -364,6 +366,15 @@ pub struct AxResult {
     pub frame: Option<[u32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clicks: Option<Vec<UserClick>>,
+}
+
+/// A control the user pressed, and what the window held at that moment.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct UserClick {
+    pub element: AxElement,
+    pub elements: Vec<AxElement>,
 }
 
 // ------------------------------------------------------------------ brain -> client
@@ -491,6 +502,10 @@ pub struct AxQuery {
     /// The whole text of the front window instead of its elements (`AX_TEXT`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text: bool,
+    /// Watch the user show a process (`AX_CLICKS`): the elements, and what
+    /// they pressed since the last such query. Keys are never read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clicks: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

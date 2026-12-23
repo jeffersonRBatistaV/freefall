@@ -19,7 +19,7 @@ use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -242,6 +242,9 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// The last time the brain asked what the user presses.
+    watching: Option<Instant>,
+    user_clicks: Vec<crate::protocol::UserClick>,
     /// The last pixel click this client posted, with the frame it was in:
     /// a password field under it has focus for the `type` after it.
     clicked: Option<((i64, i64), Mapping)>,
@@ -319,6 +322,8 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            watching: None,
+            user_clicks: Vec::new(),
             clicked: None,
             secure_focus: false,
             editor: None,
@@ -385,6 +390,9 @@ impl<T: Transport> Client<T> {
             CaptureScope::FullScreen { .. } => None,
         };
         let mut capabilities = vec![CAPABILITIES[0].to_string(), crate::protocol::AX_TEXT.to_string()];
+        if cfg!(windows) {
+            capabilities.push(crate::protocol::AX_CLICKS.to_string());
+        }
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         } else if self.front_elements_on() {
@@ -806,6 +814,9 @@ impl<T: Transport> Client<T> {
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
                 let mut text = None;
+                if q.clicks {
+                    self.watching = Some(Instant::now());
+                }
                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
@@ -822,6 +833,7 @@ impl<T: Transport> Client<T> {
                     CaptureScope::Private { name, .. } => Some(name.clone()),
                     CaptureScope::FullScreen { .. } => None,
                 };
+                let clicks = q.clicks.then(|| std::mem::take(&mut self.user_clicks));
                 self.send(
                     ev::AX_RESULT,
                     &AxResult {
@@ -830,6 +842,7 @@ impl<T: Transport> Client<T> {
                         elements,
                         frame,
                         text,
+                        clicks,
                     },
                 )?;
             }
@@ -1831,6 +1844,10 @@ impl<T: Transport> Client<T> {
     /// input, so there is nothing to take over from). Esc twice applies in
     /// every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
+        if let UserEventKind::Click { x, y, pid } = e.kind {
+            self.user_click(x, y, pid);
+            return Ok(Decision::Ignore);
+        }
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide | Mode::DryRun);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
@@ -1844,6 +1861,30 @@ impl<T: Transport> Client<T> {
         };
         self.nack_all(scope)?;
         Ok(d)
+    }
+
+    /// The user pressed something while they show how a process is done: which
+    /// control it was, read before the button is let go and the page changes.
+    /// Only the bound target's, and nothing when nobody asked lately.
+    fn user_click(&mut self, x: i32, y: i32, pid: u32) {
+        const ASKED: Duration = Duration::from_secs(3);
+        if !self.watching.is_some_and(|t| t.elapsed() < ASKED) || self.user_clicks.len() >= 50 {
+            return;
+        }
+        let (Some(target), Some(m)) = (self.binding(), self.frames.back().map(|(_, m)| *m)) else { return };
+        if pid != target.pid || m.region[2] <= 0.0 || m.region[3] <= 0.0 {
+            return;
+        }
+        let px = ((x as f64 - m.region[0]) * m.frame[0] as f64 / m.region[2]) as i64;
+        let py = ((y as f64 - m.region[1]) * m.frame[1] as f64 / m.region[3]) as i64;
+        let Ok(tree) = self.b.ax.tree(target, m.region, m.frame) else { return };
+        let elements = privacy::element_table(&tree, target, m.frame).0;
+        let on = |e: &&AxElement| {
+            px >= e.x && py >= e.y && px < e.x + e.w && py < e.y + e.h && !matches!(e.role.as_str(), "text" | "image" | "document" | "group")
+        };
+        if let Some(element) = elements.iter().filter(on).min_by_key(|e| e.w * e.h).cloned() {
+            self.user_clicks.push(crate::protocol::UserClick { element, elements });
+        }
     }
 
     /// The Stop button: the same as Esc twice (nothing in flight runs,

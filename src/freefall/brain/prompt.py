@@ -344,6 +344,7 @@ def system_prompt(
     folders: bool = False,
     reads: bool = False,
     processes: bool = False,
+    watches: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -396,6 +397,7 @@ def system_prompt(
     el = (ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
     prompt += READ_PROMPT if reads else ""
     prompt += PROCESS_PROMPT if processes and elements else ""
+    prompt += WATCH_PROMPT if watches and elements else ""
     prompt += FILES_PROMPT if files else ""
     prompt += FOLDERS_PROMPT if folders else ""
     return prompt + el + ((NATIVE_POINT_PROMPT if pointer == "native" else POINT_PROMPT) if pointer else "") + seen + _language_hint(language)
@@ -417,6 +419,9 @@ repeat "New client" "Luis Gil" "luis@x.com" "Lima"     (does a whole row by itse
 - With three rows or more, or when the user wants to keep a process for later, always work this way, never row by row. Read all the rows first. Write one repeat line per row, up to 25 in a turn, nothing between them.
 - Begin where every row begins and end where the next one can begin: what leads from one to the next is part of the process.
 - A row that fails is skipped and the next ones go on. Never repeat a row that was sent. In done say how many rows were done and name each one that was not, with its reason.
+"""
+WATCH_PROMPT = """
+watch "New client"        (ONLY when the user wants to SHOW you how something is done, "watch how I do it": go to the window where it begins, then write this line alone. They do one row themselves and say when they have finished; it becomes a process for repeat)
 """
 FILES_PROMPT = """
 Files (available in this session):
