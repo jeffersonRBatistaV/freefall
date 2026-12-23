@@ -24,6 +24,7 @@ import time
 import unicodedata
 from pathlib import Path
 
+from .tasks.process import NAME, Process
 from .instant import is_browser
 from .redact import redact, scrub_long_tokens
 from .types import Message
@@ -191,6 +192,19 @@ class Learned:
                 )
             )
         return out
+
+    def processes(self) -> dict[str, Process]:
+        """The taught ones (tasks/process.py), each kept beside its skill, so
+        deleting the skill in the app deletes it."""
+        found = (Process.read(p) for p in sorted((self.dir / "skills").glob(f"*/{NAME}")))
+        return {p.name.casefold(): p for p in found if p}
+
+    def keep_process(self, p: Process, app: str) -> dict | None:
+        old = next((q.parent.name for q in (self.dir / "skills").glob(f"*/{NAME}") if (r := Process.read(q)) and r.name.casefold() == p.name.casefold()), None)
+        kept = self.keep(p.name, f"The process {p.name}, for the data of any row: {', '.join(p.fields)}", p.describe(), app, replace=old)
+        if kept:
+            self._write(self.dir / "skills" / kept["id"] / NAME, p.payload())
+        return kept
 
     # ---- using it
 

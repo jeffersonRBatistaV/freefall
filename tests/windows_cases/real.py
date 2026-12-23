@@ -98,6 +98,7 @@ def shop(page):
     return re.search(r"Carrito:.*1 ?[×x] ?Mochila Lago", page.locator("body").inner_text()) is not None
 
 
+ROWS = [("Ana Ruiz", "Oro"), ("Luis Gil", "Plata"), ("Eva Sol", "Oro"), ("Teo Paz", "Básico"), ("Mar Rey", "Plata"), ("Leo Mas", "Oro"), ("Iris Vega", "Básico"), ("Hugo Roca", "Plata")]
 # task: (page, needs the sheet, request, right(state, answer))
 TASKS = {
     "form": ("form", 0, "completa el formulario de contacto que tengo abierto en Chrome con nombre Laura Prueba, correo laura@example.com, teléfono 5550123, "
@@ -114,6 +115,8 @@ TASKS = {
                  and all(s["sheet"][f"D{r}"][1].startswith("=") for r in range(2, 7)) and len(s["sheet"]) == 24),
     "web_a_hoja": ("oficina", 1, "copia a la hoja de cálculo abierta los pedidos Pendientes de la primera página de la web de la oficina que tengo en Chrome: cliente en "
                    "la columna A e importe en la B, desde A1 y sin encabezados; debajo del último importe pon la suma con una fórmula", copied),
+    "altas": ("proceso", 0, "da de alta en la página de clientes abierta en Chrome a estos ocho, todos reciben avisos: " + "; ".join(
+              f"{n}, {n.split()[0].lower()}@x.com, plan {p}" for n, p in ROWS), lambda s, a: s["page"].get("rows") == [[n, n.split()[0].lower() + "@x.com", p, "sí"] for n, p in ROWS]),
     "ordenar": ("", 0, "ordena mi carpeta Descargas: los PDF en PDF, las imágenes en Fotos y la música en Musica; lo demás déjalo donde está",
                 lambda s, a: s["files"] == sorted(d + n for n, d in FILES.items())),
     "renombrar": ("", 0, "en mi carpeta Imágenes, renombra las fotos como viaje_01, viaje_02 y así, en el orden de su número",
@@ -134,7 +137,7 @@ class Site(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(current.encode() if self.path == "/current" else (HERE / "hard.html").read_bytes())
+        self.wfile.write(current.encode() if self.path == "/current" else (HERE / ("page.html" if "?c=" in self.path else "hard.html")).read_bytes())
 
     def do_POST(self):
         global state
@@ -209,7 +212,7 @@ def one(name, model, left):
     running, office_up = [], False
     row = dict(task=name, model=model, ok=False, how="timeout")
     try:
-        state, current = {}, f"?t={page or 'nada'}&n={time.time():.0f}"
+        state, current = {}, f"?{'c' if page == 'proceso' else 't'}={page or 'nada'}&n={time.time():.0f}"
         for _ in range(3):  # now and then a browser starts without its first page
             running.append(subprocess.Popen([*chrome(), f"http://127.0.0.1:{base.PAGES}/{current}"]))
             for _ in range(24):

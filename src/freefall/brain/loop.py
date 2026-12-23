@@ -81,7 +81,7 @@ from ..safety.gate import (
 )
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
-from ..tasks import TaskStore
+from ..tasks import TaskStore, process
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
@@ -144,6 +144,7 @@ COMMITS = re.compile(
     r"\s*(enviar|emitir|guardar|confirmar|reservar|comprar|pagar|publicar|registrar|crear|aceptar|finalizar|terminar|tramitar|"
     r"send|submit|save|confirm|book|buy|pay|publish|post|register|create|place|finish|issue)\b", re.I
 )
+ROW_STEP_S = 6.0  # for the control of a step to show up
 MAX_NOTES = 200  # of the task, read for the prompt (prompt.kept_notes picks)
 SAME_SCREEN_TURNS = 3
 FEW_ELEMENTS = 8  # an app that draws its own controls lists its window buttons and no more
@@ -225,7 +226,7 @@ def keeps_app(
         return False
     if v in ("move", "scroll"):
         return "x" not in a or isinstance(hit, dict)
-    if v in ("wait", "say", "note", "point", "inspect", "type", "file", "folder", "rename", "read"):
+    if v in ("wait", "say", "note", "point", "inspect", "type", "file", "folder", "rename", "read", "process", "repeat"):
         return True
     if v in ("click", "double", "el_focus", "el_type", "el_press"):
         el = a.get("element") if v.startswith("el_") else hit
@@ -617,6 +618,7 @@ class Brain:
         folders=None,
         reader=None,
         thinker=None,
+        processes=None,
         elements=None,
         app_notes=None,
         front_app: FrontApp | None = None,
@@ -660,6 +662,15 @@ class Brain:
         self.folders = folders
         # `await reader()`: the whole text of the window, for `read` lines; None = not here.
         self.reader = reader
+        # Taught processes by name (tasks/process.py); None = not in this session.
+        self.processes = processes
+        self.taught: list = []  # by this run
+        self._teaching = None
+        self._by_hand = process.ByHand()
+        self._replaying = False
+        self._offered: list = [None]  # processes noticed, not taught
+        self._lost = -1  # the turn in which a row did not find where to begin
+        self._rows: set[tuple] = set()  # sent in this run: never twice
         # thinker.Thinker for long tasks; None = the planner works alone.
         self.thinker = thinker
         self._was_read: list[str] = []  # what `read` gave, for the check of the work
@@ -1774,6 +1785,11 @@ class Brain:
                 assessment.cancel()  # nothing on the screen is touched
             await self._read(cmd, timing)
             return
+        if cmd.verb in ("process", "repeat"):
+            if assessment is not None:
+                assessment.cancel()  # each step of a row is gated on its own
+            await (self._process(cmd, timing) if cmd.verb == "process" else self._repeat(cmd, timing, frame))
+            return
         if cmd.verb in ("folder", "rename"):
             if assessment is not None:
                 assessment.cancel()  # nothing on the screen is touched
@@ -2136,6 +2152,208 @@ class Brain:
             self.feedback.append(told)
         self._finish_timing(timing)
 
+    def _end_line(self, cmd: Command, timing: ActionTiming, shown: str, status: str, told: str = "") -> None:
+        timing.dispatched_t = self.clock.now()
+        self.confirmed.append(f"{shown} ({status})")
+        self.print(f"  {shown}: {status}")
+        self._log(cmd.verb, status=status)
+        if told:
+            self.feedback.append(told)
+        self._finish_timing(timing)
+
+    async def _process(self, cmd: Command, timing: ActionTiming) -> None:
+        """`process "name" values` before the first row, `process end` after it."""
+        timing.extra["verdict"] = "allow"
+        name, values = cmd.args["name"], cmd.args["values"]
+        if self.processes is None:
+            self._end_line(cmd, timing, "process", "error: not available", "process is not available in this session: do each row with ordinary lines.")
+            return
+        await self._settle()
+        if not name:
+            status, told = await self._taught()
+            self._end_line(cmd, timing, "process end", status, told)
+            return
+        try:
+            self._teaching = process.Teaching(name, values, await self.window_text())
+        except process.ProcessError as exc:
+            self._end_line(cmd, timing, f"process {quote(name)}", "error", f"process {quote(name)}: {exc}")
+            return
+        self._end_line(cmd, timing, f"process {quote(name)}", "ok: watching the first row")
+
+    async def _text_after(self, before: str) -> str:
+        """The window once it shows something new: a page may still be saving."""
+        for _ in range(6):
+            text = await self.window_text()
+            if not text or process.new_lines(before, text):
+                break
+            await asyncio.sleep(0.4)
+        return text
+
+    async def _taught(self) -> tuple[str, str]:
+        """The first row is over: keep its steps."""
+        t, self._teaching = self._teaching, None
+        if t is None:
+            return "error", 'process end has no process open: write process "name" "value"... before the first row.'
+        try:
+            made = t.finish(await self._text_after(t.before))
+        except process.ProcessError as exc:
+            return "error", f"The process {quote(t.name)} cannot be repeated: {exc}. The first row itself was done: do not do it again."
+        self.processes[made.name.casefold()] = made
+        self.taught.append(made)
+        self._rows.add((made.name.casefold(), *t.values))
+        checks = made.proof["values"] or made.proof["lines"]
+        return f"ok: {len(made.steps)} steps", (
+            f"The first row is done and learned. For each other row write {made.line()}"
+            + ("" if checks else ". The window showed nothing new after the first row, so look at the result of each row yourself")
+        )
+
+    async def _repeat(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
+        """One more row of a taught process."""
+        timing.extra["verdict"] = "allow"
+        name, values = cmd.args["name"], cmd.args["values"]
+        shown = f"repeat {quote(name)} " + " ".join(map(quote, values))
+        if self._teaching is not None:
+            await self._settle()
+            status, told = await self._taught()
+            if status == "error":
+                self._end_line(cmd, timing, shown, "error: not learned", told)
+                return
+        p = (self.processes or {}).get(name.casefold())
+        key = (name.casefold(), *values)
+        why = ""
+        if p is None:
+            known = ", ".join(quote(q.name) for q in (self.processes or {}).values())
+            why = f"there is no process {quote(name)}" + (f" (there is {known})" if known else "") + ": teach it with the first row"
+        elif len(values) != len(p.fields):
+            why = f"it needs {len(p.fields)} values: {p.line()}"
+        elif self._lost == timing.turn:
+            why = "the window is not where a row begins"
+        elif key in self._rows:
+            why = "this row was already sent in this task"
+        elif self.cfg.dry_run:
+            self._end_line(cmd, timing, shown, "ok, simulated")
+            return
+        if why:
+            self._end_line(cmd, timing, shown, f"error: {why}", f"{shown} did not run: {why}.")
+            return
+        start = len(self.confirmed)
+        self._replaying = True
+        try:
+            sent, why = await self._replay(p, values, key, timing, frame)
+        finally:
+            self._replaying = False
+        del self.confirmed[start:]  # one line for the row, not one per step
+        if not why:
+            if p in self._offered and p not in self.taught:
+                self.taught.append(p)  # it worked: kept for later tasks
+            self._end_line(cmd, timing, shown, "ok" if p.proof["values"] or p.proof["lines"] else "ok: sent, its result was not checked")
+        elif sent:
+            self._end_line(cmd, timing, shown, f"SENT BUT NOT CONFIRMED: {why}", f"{shown} was sent, but {why}. Look whether it is there; never send it again.")
+        else:
+            self._end_line(cmd, timing, shown, f"SKIPPED, nothing was saved: {why}", f"{shown} was skipped and nothing was saved: {why}.")
+
+    async def _replay(self, p, values: list[str], key: tuple, timing: ActionTiming, frame: Frame) -> tuple[bool, str]:
+        """(whether it got past the step that saves, what went wrong or "")."""
+        before = await self.window_text()
+        for i, step in enumerate(p.steps):
+            what = process.fill(step.get("label") or step.get("line", ""), values)
+            if i == p.proof["at"] and i:
+                before = await self.window_text()
+            line, table = process.fill(step.get("line", ""), [quote(v)[1:-1] for v in values]), None
+            if step["do"] != "line":
+                found, table = await self._find_step(step, values)
+                if found is None:
+                    if i == 0:
+                        self._lost = timing.turn
+                        return False, f"the window is not where a row begins ({quote(what)} is not there). Go back there, then write this row and the next ones again"
+                    return key in self._rows, f"step {i + 1} did not find {quote(what)}"
+                n, el = found
+                if "was" in step and str(el.get("value") or "") != step["was"]:
+                    continue  # it is as the first row left it
+                line = f"{step['do']} #{n}"
+                if step["do"] == "type":
+                    line += f" {quote(process.fill(step['text'], values))}"
+                    if str(el.get("value") or "").strip() and process.role(el) != "combobox":
+                        # A row that failed left its text here, or it is a default.
+                        if not await self._row_line("press ctrl+a", timing, frame, None, focus=f"focus #{n}", table=table):
+                            return key in self._rows, f"step {i + 1} could not empty {quote(what)}"
+            if i >= p.proof["at"]:
+                self._rows.add(key)  # from here it may be saved, even if the line fails
+            if not await self._row_line(line, timing, frame, table):
+                return key in self._rows, f"step {i + 1} ({quote(what)}) did not run"
+        for _ in range(6):
+            after = await self.window_text()
+            if p.confirmed(before, after, values) is not False:
+                return True, ""
+            await asyncio.sleep(0.5)
+        said = "; ".join(process.new_lines(before, after)[:4])[:240]
+        return True, "the window does not show it as it showed the first row" + (f" (new in it, app text: {quote(said)})" if said else "")
+
+    async def _find_step(self, step: dict, values: list[str]):
+        """The control of a step in the newest table: a page may still be loading."""
+        until = self.clock.now() + ROW_STEP_S
+        while self.elements is not None:
+            f = self.ring.newest()
+            table = await self.elements.wait_for(f.seq, f.width, f.height) if f else None
+            if table and (found := process.find(step, values, table.elements)):
+                return found, table
+            if self._stopping() or self.clock.now() > until:
+                break
+            await self.ring.wait_for(lambda g, seq=f.seq if f else 0: g.seq > seq, 0.5)
+        return None, None
+
+    async def _row_line(self, line: str, timing: ActionTiming, frame: Frame, table, focus: str = "") -> bool:
+        if focus and not await self._row_line(focus, timing, frame, table):
+            return False
+        if self._stopping():
+            return False
+        f = self.ring.newest() or frame
+        sub = parse_line(line, width=f.width, height=f.height, elements=table)
+        if not isinstance(sub, Command):
+            return False
+        now = self.clock.now()
+        t = ActionTiming(timing.turn, timing.index, line, f.t, now, now, now, now)
+        kept, self.table = self.table, table or self.table
+        try:
+            await self._dispatch(sub, t, f)
+        finally:
+            self.table = kept
+        ran = t.extra.get("verdict") in ("allow", "confirm") and not t.extra.get("error") and not t.extra.get("skipped")
+        if ran and sub.verb != "wait":
+            await self.ring.wait_for(lambda g: g.seq > f.seq, self.cfg.app_response_timeout_s)
+        return ran
+
+    def watch(self, cmd: Command, hit: dict | None = None) -> None:
+        """A line ran: a step of the row being taught."""
+        if self._replaying or self.processes is None:
+            return
+        el, elements = command_element(cmd) or hit, self.table.elements if self.table else {}
+        if self._teaching is not None:
+            self._teaching.saw(cmd, el, elements)
+            return
+        saves = cmd.verb in ("el_press", "click") and isinstance(el, dict) and bool(COMMITS.match(element_name(el)))
+        self._by_hand.saw(process.step_of(cmd, el, elements), saves)
+
+    async def _offer_rows(self) -> None:
+        """The same steps twice with other data: the rest need no planner."""
+        if self._by_hand.twice is None:
+            return
+        found = self._by_hand.learn(await self._text_after(self._by_hand.before))
+        if found is None:
+            return
+        made, rows = found
+        if self.processes.get(made.name.casefold()) not in self._offered:
+            made.name = f"{made.name[:55]} 2"  # never over one the user taught
+        self.processes[made.name.casefold()] = made
+        self._offered.append(made)
+        self._rows.update((made.name.casefold(), *r) for r in rows)
+        same = "; ".join(f"{s['do']} {quote(s['label'])}" for s in made.steps if s["do"] != "line" and process.MARK not in s["label"] + s.get("text", ""))
+        self.feedback.append(
+            "You did the same steps twice with other data. For ALL the rows that are left write now one line per row, "
+            f"nothing between them, instead of doing them by hand: {made.line()}. It starts from the window as it is "
+            "now" + (" and checks each row." if made.proof["values"] or made.proof["lines"] else ". It cannot check the result: look at it after.") + (f" Always the same in each row: {same}." if same else "")
+        )
+
     async def window_text(self) -> str:
         if self.reader is None:
             return ""
@@ -2177,7 +2395,13 @@ class Brain:
         name = element_name(el) if isinstance(el, dict) else ""
         if cmd.verb not in ("el_press", "click") or not name or not COMMITS.match(name):
             return None
-        if self.thinker is None or self.cfg.dry_run or self.cfg.guide:
+        if self._teaching is not None:
+            self._teaching.looked(await self.window_text())
+        elif self.processes is not None and not self._replaying:
+            self._by_hand.before = await self.window_text()
+            newest = getattr(self.elements, "latest", None)
+            self._by_hand.now = newest.elements if newest else {}
+        if self._replaying or self.thinker is None or self.cfg.dry_run or self.cfg.guide:
             return None
         if name in self._doubted or not self.thinker.should_review(self._acted()):
             self._sent_form = True
@@ -2525,6 +2749,7 @@ class Brain:
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
         table = self.table
+        await self._offer_rows()
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # feedback clock: this request includes the frames that showed earlier effects
@@ -2600,6 +2825,7 @@ class Brain:
             files=self.files is not None,
             folders=self.folders is not None,
             reads=self.reader is not None,
+            processes=self.processes is not None,
             draw=self.cfg.draw,
             drawing=may_draw(self.task, self.cfg.language),
             draw_visible=self.cfg.draw_visible,
@@ -2894,6 +3120,9 @@ class Brain:
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
         turns ran these same actions and this turn is starting a third copy."""
+        if self._replaying:
+            self._last_cmd = cmd
+            return False  # rows press the same buttons
         if self._in_cell:
             # Each `cell` clicks the same box first: two turns in a row that
             # begin with one were taken for the same action.

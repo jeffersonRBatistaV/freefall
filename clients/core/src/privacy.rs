@@ -295,7 +295,8 @@ pub const TEXT_LIMIT: usize = 60_000;
 
 /// What the front window says, what is scrolled out of view included: a line
 /// per row of the page, its cells apart. Of a browser only the page, not its
-/// own buttons. The same rule as `element_table`: nothing of another process,
+/// own buttons. A small window in front of it (a dialog, "Translate this
+/// page?") is told too, before it. The same rule as `element_table`: nothing of another process,
 /// nothing of a password field nor of what is under one.
 pub fn window_text(roots: &[AxNode], binding: TargetBinding) -> String {
     fn document(n: &AxNode, binding: TargetBinding) -> Option<&AxNode> {
@@ -305,7 +306,11 @@ pub fn window_text(roots: &[AxNode], binding: TargetBinding) -> String {
         if n.role == "document" && !n.children.is_empty() {
             return Some(n);
         }
-        n.children.iter().find_map(|c| document(c, binding))
+        // The largest: a side panel is a page of its own.
+        n.children.iter().filter_map(|c| document(c, binding)).max_by_key(|d| area(d))
+    }
+    fn area(n: &AxNode) -> i64 {
+        n.rect[2].max(0) * n.rect[3].max(0)
     }
     /// `said`: what the control around it already told.
     fn walk(n: &AxNode, binding: TargetBinding, said: &str, out: &mut Vec<([i64; 4], String)>) {
@@ -334,13 +339,17 @@ pub fn window_text(roots: &[AxNode], binding: TargetBinding) -> String {
             walk(c, binding, if new { &told } else { said }, out);
         }
     }
+    let largest = roots.iter().map(area).max().unwrap_or(0);
+    let mut text = String::new();
     for root in roots {
         let mut found = Vec::new();
         walk(document(root, binding).unwrap_or(root), binding, "", &mut found);
         if found.is_empty() {
             continue; // a tooltip, a clear layer
         }
-        let mut text = String::new();
+        if !text.is_empty() {
+            text.push('\n');
+        }
         let mut before: Option<[i64; 4]> = None;
         for (r, line) in found {
             // Beside the one before it: the same row.
@@ -357,9 +366,11 @@ pub fn window_text(roots: &[AxNode], binding: TargetBinding) -> String {
                 break;
             }
         }
-        return text.chars().take(TEXT_LIMIT).collect();
+        if area(root) * 4 >= largest {
+            break; // the window itself: what is behind it is not in use
+        }
     }
-    String::new()
+    text.chars().take(TEXT_LIMIT).collect()
 }
 
 /// Build the numbered element table of the bound target: enabled controls,
@@ -877,6 +888,13 @@ mod tests {
             ],
         );
         let window = node("window", "Chrome", [0, 0, 500, 500], vec![node("button", "Atrás", [0, 0, 9, 9], vec![]), page]);
+        // A bubble in front of it hides neither itself nor the page.
+        let mut bubble = window.clone();
+        bubble.rect = [0, 0, 60, 30];
+        bubble.children = vec![AxNode { role: "text".into(), title: Some("Translate?".into()), ..bubble.children[0].clone() }];
+        bubble.children[0].children.clear();
+        let both = window_text(&[bubble, window.clone()], me);
+        assert!(both.starts_with("Translate?\n") && both.ends_with("7034 | Ana\n[button] Siguiente"), "{both}");
         assert_eq!(window_text(&[window], me), "7034 | Ana\n[button] Siguiente");
     }
 }

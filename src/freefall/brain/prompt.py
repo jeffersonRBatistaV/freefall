@@ -343,6 +343,7 @@ def system_prompt(
     files: bool = False,
     folders: bool = False,
     reads: bool = False,
+    processes: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -394,6 +395,7 @@ def system_prompt(
         return prompt + el + seen + _language_hint(language)
     el = (ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
     prompt += READ_PROMPT if reads else ""
+    prompt += PROCESS_PROMPT if processes and elements else ""
     prompt += FILES_PROMPT if files else ""
     prompt += FOLDERS_PROMPT if folders else ""
     return prompt + el + ((NATIVE_POINT_PROMPT if pointer == "native" else POINT_PROMPT) if pointer else "") + seen + _language_hint(language)
@@ -405,6 +407,16 @@ read                      (the WHOLE text of the window, what is scrolled out of
 read "Ana Ruiz"           (only the lines with that text)
 - To find, count, add up, compare or copy data always use read, never a zoomed screenshot, and do not scroll to read. A page with several pages of rows needs one read on each, after it has changed.
 - What you read stays in front of you for the rest of the task: never read or visit the same page twice, and do not copy it into notes. Many pages: press Next, wait and read in one turn. If it says nothing useful, the app does not tell its text: use the screenshot.
+"""
+PROCESS_PROMPT = """
+The same work for many rows (clients, orders, records, messages; available in this session):
+process "New client" "Ana Ruiz" "ana@x.com" "Madrid"   (before the first row: a name, and this row's values exactly as you will type or choose them)
+                          (then do that first row with #N lines, up to the button that saves it, and look at the result)
+process end               (once its result shows, alone)
+repeat "New client" "Luis Gil" "luis@x.com" "Lima"     (does a whole row by itself and checks it; the same order of values)
+- With three rows or more, or when the user wants to keep a process for later, always work this way, never row by row. Read all the rows first. Write one repeat line per row, up to 25 in a turn, nothing between them.
+- Begin where every row begins and end where the next one can begin: what leads from one to the next is part of the process.
+- A row that fails is skipped and the next ones go on. Never repeat a row that was sent. In done say how many rows were done and name each one that was not, with its reason.
 """
 FILES_PROMPT = """
 Files (available in this session):

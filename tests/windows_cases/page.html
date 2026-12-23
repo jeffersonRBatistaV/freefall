@@ -4,7 +4,7 @@
 // Seven small sites, one per case. Each click and value ends in `s`, which
 // goes to the test: what the page holds decides, not what the agent says.
 const kind = new URLSearchParams(location.search).get("c"), q = new URLSearchParams(location.search).get("q");
-const s = { kind, clicks: 0 }, m = document.getElementById("m");
+const s = { kind, search: location.search, clicks: 0 }, m = document.getElementById("m");
 const tell = () => fetch("/state", { method: "POST", body: JSON.stringify(s) });
 document.addEventListener("click", (e) => { if (e.isTrusted || e.target.closest("button")) { s.clicks++; tell(); } }, true);
 const by = (id) => document.getElementById(id), val = (id) => by(id).value;
@@ -32,6 +32,13 @@ const PAGES = {
   },
   calendario() {
     show('<h1>Calendario</h1><button id="n">Nuevo evento</button>', { n: () => show('<h1>Nuevo evento</h1><label>Título <input id="t"></label><label>Fecha <input id="f" placeholder="dd/mm/aaaa"></label><label>Hora <input id="h" placeholder="hh:mm"></label><button id="g">Guardar evento</button>', { g: () => { (s.events ||= []).push([val("t"), val("f"), val("h")]); show("<h1>Evento guardado</h1>"); } }) });
+  },
+  proceso() {
+    s.rows ||= [];
+    const list = () => show('<h1>Clientes</h1><button id="n">Nuevo cliente</button><table>' + s.rows.map((r) => `<tr><td>${r.join("</td><td>")}</td></tr>`).join("") + "</table>", { n: () => form() });
+    const form = () => show('<h1>Nuevo cliente</h1><label>Nombre <input id="a"></label><label>Correo <input id="b"></label><label>Plan <select id="p"><option>Básico</option><option>Oro</option><option>Plata</option></select></label><label><input type="checkbox" id="k"> Recibe avisos</label><p id="x"></p><button id="g">Guardar</button><button id="c">Cancelar</button>', {
+      g: () => { if (!val("b").includes("@")) { by("x").textContent = "El correo no es válido"; return; } s.rows.push([val("a"), val("b"), val("p"), by("k").checked ? "sí" : "no"]); list(); }, c: () => list() });
+    list();
   },
   ajuste() {
     show('<h1>Ajustes</h1>' + ["Cuenta", "Privacidad", "Notificaciones", "Aspecto"].map((x) => `<button>${x}</button>`).join(""));

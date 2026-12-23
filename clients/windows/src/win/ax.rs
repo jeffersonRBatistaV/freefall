@@ -118,6 +118,12 @@ impl WinAx {
             let uia: IUIAutomation = match CoCreateInstance::<_, IUIAutomation2>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) {
                 Ok(uia) => {
                     let _ = uia.SetTransactionTimeout(GIVES_UP_MS);
+                    if background {
+                        // On by default: every press asked for its window to
+                        // come to the front and waited two seconds when it
+                        // could not. Nothing here may come to the front.
+                        let _ = uia.SetAutoSetFocus(false);
+                    }
                     uia.cast().map_err(err("CUIAutomation8"))?
                 }
                 Err(_) => CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?,
@@ -243,6 +249,29 @@ impl WinAx {
                     .is_ok_and(|a| !a.is_empty()),
             }
         }
+    }
+}
+
+/// Keyboard focus inside its window. SetFocus also asks for the window to come
+/// to the front, and waits two seconds when it may not: in Background the
+/// older interface's "take focus" is tried first, which moves only the focus.
+fn focus(live: &IUIAutomationElement, background: bool) -> windows::core::Result<()> {
+    const TAKE_FOCUS: i32 = 1; // SELFLAG_TAKEFOCUS
+    // SAFETY: pattern calls on a live element of the bound target.
+    unsafe {
+        if background
+            && let Ok(p) = live.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
+        {
+            if p.Select(TAKE_FOCUS).is_ok() {
+                for _ in 0..15 {
+                    if live.CurrentHasKeyboardFocus().is_ok_and(|b| b.as_bool()) {
+                        return Ok(());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
+        live.SetFocus()
     }
 }
 
@@ -597,10 +626,14 @@ impl Accessibility for WinAx {
                 UiaAct::Invoke | UiaAct::Toggle | UiaAct::Select | UiaAct::Expand | UiaAct::DefaultAction => {
                     press(&live, act.clone())
                 }
-                UiaAct::Focus => live.SetFocus(),
-                UiaAct::SetValue(v) => live
-                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                    .and_then(|p| p.SetValue(&BSTR::from(v.as_str()))),
+                UiaAct::Focus => focus(&live, self.background),
+                UiaAct::SetValue(v) => {
+                    if self.background {
+                        let _ = focus(&live, true); // the keys after it go to this field
+                    }
+                    live.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                        .and_then(|p| p.SetValue(&BSTR::from(v.as_str())))
+                }
             }
         }
         .map_err(act_error)?;

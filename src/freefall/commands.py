@@ -69,6 +69,8 @@ VERBS = {
     "folder",
     "rename",
     "read",
+    "process",
+    "repeat",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
@@ -433,6 +435,19 @@ def parse_line(
         if what is None:
             return bad('read takes nothing or a word to look for: read "Ana Ruiz"') if verb_word.islower() and '"' in rest else None
         return Command("read", {"text": (what[1] or "").strip()}, raw, index)
+
+    if verb in ("process", "repeat"):
+        if verb == "process" and rest.strip().lower() == "end":
+            return Command("process", {"name": "", "values": []}, raw, index)
+        if not verb_word.islower() or not rest.startswith('"'):
+            return None
+        quoted = r'"(?:[^"\\]|\\.)*"'
+        if not re.fullmatch(rf"{quoted}(?:[\s,|]+{quoted}){{1,30}}\s*", rest):
+            return bad(f'{verb} needs its name and the values of one row, each in quotes: {verb} "New client" "Ana Ruiz" "Madrid"')
+        name, *values = (_unquote(q).strip() for q in re.findall(quoted, rest))
+        if not name or not all(values):
+            return bad(f"{verb}: the name and every value need some text")
+        return Command(verb, {"name": name[:60], "values": values}, raw, index)
 
     if verb in ("folder", "rename"):
         names = re.fullmatch(r'"([^"]{1,300})"' + (r'\s+(?:to\s+)?"([^"]{1,300})"' if verb == "rename" else ""), rest)

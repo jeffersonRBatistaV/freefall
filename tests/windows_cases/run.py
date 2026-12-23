@@ -90,6 +90,44 @@ CASES = {
         0,
         lambda s, files: s["events"] == [["Dentista", "20/03/2027", "16:00"]],
     ),
+    "proceso": (
+        "da de alta estos clientes: Ana Ruiz, Luis Gil, Eva Sol, Teo Paz, Mar Rey y Leo Mas, cada uno con su correo y su plan",
+        [
+            f'open "{SITE}proceso"',
+            '{text "Clientes"}process "Alta de cliente" "Ana Ruiz" "ana@x.com" "Oro"',
+            'press {button "Nuevo cliente"}',
+            'type {field "Nombre} "Ana Ruiz"\ntype {field "Correo} "ana@x.com"\npress {checkbox "Recibe avisos"}\npress {combobox "Plan"}',
+            'press {row "Oro"}',
+            'press {button "Guardar"}',
+            '{text "Clientes"}process end',
+            'repeat "Alta de cliente" "Luis Gil" "luis@x.com" "Plata"\nrepeat "Alta de cliente" "Eva Sol" "eva@x.com" "Oro"\n'
+            'repeat "Alta de cliente" "Teo Paz" "sin correo" "Oro"\nrepeat "Alta de cliente" "Mar Rey" "mar@x.com" "Plata"',
+            'press {button "Cancelar"}',
+            '{text "Clientes"}repeat "Alta de cliente" "Mar Rey" "mar@x.com" "Plata"\nrepeat "Alta de cliente" "Leo Mas" "leo@x.com" "Oro"\n'
+            'repeat "Alta de cliente" "Eva Sol" "eva@x.com" "Oro"',
+            'done "Cinco dados de alta; Teo Paz no: su correo no es válido"',
+        ],
+        "background",
+        None,
+        lambda s, files: s["rows"] == [[n, n.split()[0].lower() + "@x.com", p, "sí"] for n, p in
+                                       [("Ana Ruiz", "Oro"), ("Luis Gil", "Plata"), ("Eva Sol", "Oro"), ("Mar Rey", "Plata"), ("Leo Mas", "Oro")]],
+    ),
+    "a_mano": (  # nobody says "process": it notices the same steps twice
+        "da de alta a Ana Ruiz, Luis Gil, Eva Sol y Teo Paz con su plan",
+        [
+            f'open "{SITE}proceso"',
+            'press {button "Nuevo cliente"}',
+            'type {field "Nombre} "Ana Ruiz"\ntype {field "Correo} "ana@x.com"\ntype {combobox "Plan"} "Oro"\npress {checkbox "Recibe avisos"}\npress {button "Guardar"}',
+            'press {button "Nuevo cliente"}',
+            'type {field "Nombre} "Luis Gil"\ntype {field "Correo} "luis@x.com"\npress {checkbox "Recibe avisos"}\npress {combobox "Plan"}\npress down\npress down\npress return\npress {button "Guardar"}',
+            '{text "Clientes"}repeat "Nuevo cliente" "Eva Sol" "eva@x.com" "Oro"\nrepeat "Nuevo cliente" "Teo Paz" "teo@x.com" "Plata"',
+            'done "Los cuatro"',
+        ],
+        "background",
+        None,
+        lambda s, files: s["rows"] == [[n, n.split()[0].lower() + "@x.com", p, "sí"] for n, p in
+                                       [("Ana Ruiz", "Oro"), ("Luis Gil", "Plata"), ("Eva Sol", "Oro"), ("Teo Paz", "Plata")]],
+    ),
     "archivos": (
         "ordena mi carpeta Descargas: los PDF en una carpeta y las fotos en otra",
         [
@@ -141,7 +179,7 @@ def fill(turn: str, screen: str) -> str | None:
         missing |= not found
         return "" if m[1].startswith("text") or not found else found[-1]
 
-    line = re.sub(r"\{((?:button|field|text) [^}]+)\}", number, turn)
+    line = re.sub(r"\{((?:button|field|text|checkbox|combobox|row) [^}]+)\}", number, turn)
     return None if missing else line
 
 
@@ -323,6 +361,9 @@ def one(name: str) -> tuple[bool, str]:
         if name == "archivos":  # told while it works, with Undo even if stopped
             told = [e["label"] for e in got if e["kind"] == "label"]
             ok = ok and "Files moved" in told and told.count("Sorting files") >= 3
+        if name in ("proceso", "a_mano"):  # each row looked at, and the bad one told
+            told = asked[-1]
+            ok = ok and "was not checked" not in told and ("NOT CONFIRMED" in told) == (name == "proceso")
         if guide:
             ok = ok and any(e["kind"] == "draw" for e in got)
         detail = f"{seconds:4.0f} s, {sum("\npage: " not in a for a in asked)} turns, {len(announced)} announced"

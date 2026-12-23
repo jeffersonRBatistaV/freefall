@@ -783,7 +783,9 @@ class SessionBrain(Brain):
             await self.executor.s.label(f"Writing {cmd.args['name'][:60]}")
         if cmd.verb in ("folder", "rename") and not self.refuses(cmd):
             await self.executor.s.label("Sorting files")
-        if cmd.verb in ("point", "file", "folder", "rename") or self.refuses(cmd) or self.opens_made_file(cmd):
+        if cmd.verb == "repeat" and not self.refuses(cmd):
+            await self.executor.s.label(f"{cmd.args['name'][:40]}: {cmd.args['values'][0][:40]}")
+        if cmd.verb in ("point", "file", "folder", "rename", "process", "repeat") or self.refuses(cmd) or self.opens_made_file(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
             # Guide mode refuses acting lines before they get a command id.
@@ -883,8 +885,11 @@ class SessionBrain(Brain):
                 self.killswitch.trigger(timing.extra.get("stop_reason") or why)
         elif cmd.verb == "note":
             await s.publish_tasks()
+        elif cmd.verb == "wait":
+            self.watch(cmd)
         elif cmd.verb in MUTATING:
             self._recoveries = 0
+            self.watch(cmd, self._hit(cmd.args["x"], cmd.args["y"]) if cmd.verb == "click" else None)
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:
