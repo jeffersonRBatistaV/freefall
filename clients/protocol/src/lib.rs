@@ -373,7 +373,9 @@ pub struct AxResult {
 /// A control the user pressed, and what the window held at that moment.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct UserClick {
-    pub element: AxElement,
+    /// None: they pressed Enter, the one key that is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub element: Option<AxElement>,
     pub elements: Vec<AxElement>,
 }
 
@@ -503,7 +505,7 @@ pub struct AxQuery {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text: bool,
     /// Watch the user show a process (`AX_CLICKS`): the elements, and what
-    /// they pressed since the last such query. Keys are never read.
+    /// they pressed since the last such query. Of the keys, only that Enter was pressed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clicks: bool,
 }

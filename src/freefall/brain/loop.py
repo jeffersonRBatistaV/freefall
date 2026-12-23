@@ -2206,14 +2206,14 @@ class Brain:
                 missed = 0
                 elements, clicks = got
                 for el, then in clicks:
-                    seen.pressed(el, then)
+                    seen.entered(then) if el is None else seen.pressed(el, then)
                 seen.look(elements)
                 seen.text = await self.window_text()
             await asyncio.sleep(0.3)
         try:
             made, values = seen.finish(name, await self._text_after(seen.before))
         except process.ProcessError as exc:
-            self._end_line(cmd, timing, shown, "error: nothing learned", f"{shown}: it could not be learned: {exc}. Tell the user, and that they can show it again pressing the buttons with the mouse.")
+            self._end_line(cmd, timing, shown, "error: nothing learned", f"{shown}: it could not be learned: {exc}. Tell the user, and that they can show it again.")
             return
         self.processes[made.name.casefold()] = made
         self.taught.append(made)

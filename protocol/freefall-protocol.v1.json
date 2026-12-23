@@ -358,7 +358,7 @@
         "windows": {"type": "array", "items": {"$ref": "#/$defs/Rect"}},
         "frame": {"$ref": "#/$defs/Size"},
         "text": {"type": "string", "description": "Asked for with `text`: what the front window says, scrolled out of view included, a line per row. Never a password field."},
-        "clicks": {"type": "array", "maxItems": 50, "description": "Asked for with `clicks`: each control of the target app the user pressed since the last such query, and the elements at that moment.", "items": {"type": "object", "required": ["element", "elements"], "additionalProperties": false, "properties": {"element": {"$ref": "#/$defs/AXElement"}, "elements": {"type": "array", "maxItems": 150, "items": {"$ref": "#/$defs/AXElement"}}}}}
+        "clicks": {"type": "array", "maxItems": 50, "description": "Asked for with `clicks`: each control of the target app the user pressed since the last such query, and the elements at that moment. Without element: they pressed Enter, the only key told.", "items": {"type": "object", "required": ["elements"], "additionalProperties": false, "properties": {"element": {"$ref": "#/$defs/AXElement"}, "elements": {"type": "array", "maxItems": 150, "items": {"$ref": "#/$defs/AXElement"}}}}}
       },
       "examples": [{"query_id": "ax_1", "app": "FixtureApp", "elements": [{"role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}], "frame": [1280, 800]}]
     },
@@ -550,7 +550,7 @@
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",
       "description": "Only sent to clients whose session.create capabilities include ax.query. The answer holds only the bound target app's elements, or the frontmost app's in a session without a target.",
       "type": "object", "required": ["query_id"], "additionalProperties": false,
-      "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]}, "text": {"type": "boolean", "description": "Only to clients with the capability ax.text: answer with the window's text and no elements."}, "clicks": {"type": "boolean", "description": "Only to clients with the capability ax.clicks, while the user shows how a process is done: answer also with what they pressed. Keys are never read."}},
+      "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]}, "text": {"type": "boolean", "description": "Only to clients with the capability ax.text: answer with the window's text and no elements."}, "clicks": {"type": "boolean", "description": "Only to clients with the capability ax.clicks, while the user shows how a process is done: answer also with what they pressed. Of the keys, only Enter."}},
       "examples": [{"query_id": "ax_1"}]
     }
   }

@@ -1845,7 +1845,11 @@ impl<T: Transport> Client<T> {
     /// every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         if let UserEventKind::Click { x, y, pid } = e.kind {
-            self.user_click(x, y, pid);
+            self.user_click(Some((x, y)), pid);
+            return Ok(Decision::Ignore);
+        }
+        if let UserEventKind::Enter { pid } = e.kind {
+            self.user_click(None, pid);
             return Ok(Decision::Ignore);
         }
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide | Mode::DryRun);
@@ -1866,7 +1870,7 @@ impl<T: Transport> Client<T> {
     /// The user pressed something while they show how a process is done: which
     /// control it was, read before the button is let go and the page changes.
     /// Only the bound target's, and nothing when nobody asked lately.
-    fn user_click(&mut self, x: i32, y: i32, pid: u32) {
+    fn user_click(&mut self, at: Option<(i32, i32)>, pid: u32) {
         const ASKED: Duration = Duration::from_secs(3);
         if !self.watching.is_some_and(|t| t.elapsed() < ASKED) || self.user_clicks.len() >= 50 {
             return;
@@ -1875,15 +1879,19 @@ impl<T: Transport> Client<T> {
         if pid != target.pid || m.region[2] <= 0.0 || m.region[3] <= 0.0 {
             return;
         }
-        let px = ((x as f64 - m.region[0]) * m.frame[0] as f64 / m.region[2]) as i64;
-        let py = ((y as f64 - m.region[1]) * m.frame[1] as f64 / m.region[3]) as i64;
         let Ok(tree) = self.b.ax.tree(target, m.region, m.frame) else { return };
         let elements = privacy::element_table(&tree, target, m.frame).0;
+        let Some((x, y)) = at else {
+            self.user_clicks.push(crate::protocol::UserClick { element: None, elements });
+            return;
+        };
+        let px = ((x as f64 - m.region[0]) * m.frame[0] as f64 / m.region[2]) as i64;
+        let py = ((y as f64 - m.region[1]) * m.frame[1] as f64 / m.region[3]) as i64;
         let on = |e: &&AxElement| {
             px >= e.x && py >= e.y && px < e.x + e.w && py < e.y + e.h && !matches!(e.role.as_str(), "text" | "image" | "document" | "group")
         };
         if let Some(element) = elements.iter().filter(on).min_by_key(|e| e.w * e.h).cloned() {
-            self.user_clicks.push(crate::protocol::UserClick { element, elements });
+            self.user_clicks.push(crate::protocol::UserClick { element: Some(element), elements });
         }
     }
 

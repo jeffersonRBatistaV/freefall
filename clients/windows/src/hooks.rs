@@ -27,6 +27,7 @@ pub const WM_XBUTTONDOWN: u32 = 0x020B;
 pub const WM_XBUTTONUP: u32 = 0x020C;
 pub const WM_MOUSEHWHEEL: u32 = 0x020E;
 pub const VK_ESCAPE: u32 = 0x1B;
+pub const VK_RETURN: u32 = 0x0D;
 
 /// What a GetMessageW return value means for a message loop: a message to
 /// dispatch (non-zero), WM_QUIT (0), or an error (-1). Treating -1 as a

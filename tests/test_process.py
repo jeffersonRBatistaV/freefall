@@ -171,3 +171,42 @@ def test_a_row_the_user_does_is_learned_from_what_the_fields_hold():
     assert "Ana" not in p.payload()
     with pytest.raises(ProcessError, match="button"):
         Shown().finish("x", "")
+
+
+def test_enter_sends_what_the_user_filled_in():
+    new, plan = {"role": "AXButton", "title": "Nuevo"}, {"role": "combobox", "title": "Plan", "value": "Básico"}
+    form = lambda n, p: {1: {**NAME, "value": n}, 2: {**plan, "value": p}, 4: SAVE}
+
+    def begun(n="Ana"):
+        s = Shown()
+        s.entered({1: new})  # before the row began
+        s.pressed(new, {1: new})
+        s.look(form("", "Básico"))
+        s.look(form(n, "Básico"))
+        s.text = "lista"
+        return s
+
+    s = begun()
+    s.entered({1: new})  # the page had already changed
+    s.entered({1: new})  # held down
+    p, values = s.finish("Alta", "lista\nAna")
+    assert values == ["Ana"] and p.proof == {"at": 3, "values": [0], "lines": []}
+    assert [x.get("line") or (x["do"], x["label"]) for x in p.steps] == [("press", "Nuevo"), ("type", "Nombre"), ("focus", "Nombre"), "press enter"]
+    s = begun()  # a new line in the text, then the button
+    s.entered(form("Ana", "Básico"))
+    s.look(form("Ana\nRuiz", "Básico"))
+    s.pressed(SAVE, form("Ana\nRuiz", "Básico"))
+    p, values = s.finish("Alta", "lista\nAna")
+    assert values == ["Ana\nRuiz"] and [x["do"] for x in p.steps] == ["press", "type", "press"]
+    s = begun()  # Enter closed a drop-down
+    s.look(form("Ana", "Oro"))
+    s.entered(form("Ana", "Oro"))
+    s.pressed(SAVE, form("Ana", "Oro"))
+    assert [x["do"] for x in s.finish("Alta", "lista\nAna")[0].steps] == ["press", "type", "type", "press"]
+    with pytest.raises(ProcessError, match="not sent"):
+        begun().finish("Alta", "lista")
+    s = begun()
+    s.pressed(SAVE, form("Ana", "Básico"))
+    s.entered({1: new})
+    with pytest.raises(ProcessError, match="mouse"):
+        s.finish("Alta", "lista\nAna")

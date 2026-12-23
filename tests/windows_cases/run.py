@@ -141,6 +141,19 @@ CASES = {
         lambda s, files: s["rows"] == [[n, n.split()[0].lower() + "@x.com", p, "sí"] for n, p in
                                        [("Ana Ruiz", "Oro"), ("Luis Gil", "Plata"), ("Eva Sol", "Oro")]],
     ),
+    "mirando_enter": (  # the same, sent with Enter
+        "mira cómo doy de alta un cliente y luego da de alta a Luis Gil, luis@x.com, Plata y a Eva Sol, eva@x.com, Oro",
+        [
+            f'open "{SITE}proceso&demo=enter"',
+            '{text "Clientes"}watch "Alta de cliente"',
+            'repeat "Alta de cliente" "Luis Gil" "luis@x.com" "Plata"\nrepeat "Alta de cliente" "Eva Sol" "eva@x.com" "Oro"',
+            'done "Los dos"',
+        ],
+        "background",
+        None,
+        lambda s, files: s["rows"] == [[n, n.split()[0].lower() + "@x.com", p, "sí"] for n, p in
+                                       [("Ana Ruiz", "Oro"), ("Luis Gil", "Plata"), ("Eva Sol", "Oro")]],
+    ),
     "archivos": (
         "ordena mi carpeta Descargas: los PDF en una carpeta y las fotos en otra",
         [
@@ -246,7 +259,7 @@ class Site(BaseHTTPRequestHandler):
         global state
         got = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path in ("/press", "/shown"):
-            watched["inbox"].write_text("/click {} {}\n".format(*got) if got else "listo\n", "utf-8")
+            watched["inbox"].write_text("{} {} {}\n".format(*got) if got else "listo\n", "utf-8")
             got = {}
         if got.get("kind") in CASES or got.get("kind") == "inicio":
             state = got
@@ -382,7 +395,7 @@ def one(name: str) -> tuple[bool, str]:
         if name == "archivos":  # told while it works, with Undo even if stopped
             told = [e["label"] for e in got if e["kind"] == "label"]
             ok = ok and "Files moved" in told and told.count("Sorting files") >= 3
-        if name in ("proceso", "a_mano", "mirando"):  # each row looked at, and the bad one told
+        if name in ("proceso", "a_mano", "mirando", "mirando_enter"):  # each row looked at, and the bad one told
             told = asked[-1]
             ok = ok and "was not checked" not in told and ("NOT CONFIRMED" in told) == (name == "proceso")
         if guide:

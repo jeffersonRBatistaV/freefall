@@ -88,6 +88,9 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
             && ours(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() });
         if !own {
             forward(hooks::keyboard(wparam.0 as u32, k.vkCode, k.dwExtraInfo, now()));
+            if wparam.0 as u32 == hooks::WM_KEYDOWN && k.vkCode == hooks::VK_RETURN && k.dwExtraInfo == 0 {
+                enter(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() });
+            }
         }
     }
     // SAFETY: always pass the event on; the monitor never swallows input.
@@ -116,6 +119,18 @@ fn click(x: i32, y: i32) {
     // SAFETY: plain window queries.
     let pid = unsafe { super::probe::pid_of(WindowFromPoint(POINT { x, y })) };
     forward(Some(UserEvent { kind: UserEventKind::Click { x, y, pid }, tag: 0, t: now() }));
+}
+
+/// Enter in that window. No other key is told from the rest.
+fn enter(hwnd: windows::Win32::Foundation::HWND) {
+    let pid = super::probe::pid_of(hwnd);
+    forward(Some(UserEvent { kind: UserEventKind::Enter { pid }, tag: 0, t: now() }));
+}
+
+#[cfg(debug_assertions)]
+pub fn test_enter(x: i32, y: i32) {
+    // SAFETY: a plain window query.
+    enter(unsafe { WindowFromPoint(POINT { x, y }) });
 }
 
 /// Tests on the desktop nobody sees, where no hook hears a mouse.

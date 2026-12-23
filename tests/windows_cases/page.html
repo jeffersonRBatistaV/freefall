@@ -38,20 +38,22 @@ const PAGES = {
     const list = () => show('<h1>Clientes</h1><button id="n">Nuevo cliente</button><table>' + s.rows.map((r) => `<tr><td>${r.join("</td><td>")}</td></tr>`).join("") + "</table>", { n: () => form() });
     const form = () => show('<h1>Nuevo cliente</h1><label>Nombre <input id="a"></label><label>Correo <input id="b"></label><label>Plan <select id="p"><option>Básico</option><option>Oro</option><option>Plata</option></select></label><label><input type="checkbox" id="k"> Recibe avisos</label><p id="x"></p><button id="g">Guardar</button><button id="c">Cancelar</button>', {
       g: () => { if (!val("b").includes("@")) { by("x").textContent = "El correo no es válido"; return; } s.rows.push([val("a"), val("b"), val("p"), by("k").checked ? "sí" : "no"]); list(); }, c: () => list() });
+    addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "b") by("g").click(); });
     list();
     // The user's own hands: one row, once Freefall says it is watching.
     if (new URLSearchParams(location.search).get("demo")) (async () => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const press = async (id) => {
+      const press = async (id, enter) => {
         const r = by(id).getBoundingClientRect(), d = devicePixelRatio;
-        await fetch("/press", { method: "POST", body: JSON.stringify([Math.round((screenX + (outerWidth - innerWidth) / 2 + r.x + r.width / 2) * d), Math.round((screenY + outerHeight - innerHeight - (outerWidth - innerWidth) / 2 + r.y + r.height / 2) * d)]) });
+        await fetch("/press", { method: "POST", body: JSON.stringify([enter ? "/enter" : "/click", Math.round((screenX + (outerWidth - innerWidth) / 2 + r.x + r.width / 2) * d), Math.round((screenY + outerHeight - innerHeight - (outerWidth - innerWidth) / 2 + r.y + r.height / 2) * d)]) });
         await wait(1500); by(id).click(); await wait(700);
       };
       while (await (await fetch("/watching")).text() !== "1") await wait(300);
       await wait(1000); await press("n");
       for (const [id, v] of [["a", "Ana Ruiz"], ["b", "ana@x.com"], ["p", "Oro"]]) { by(id).value = v; await wait(600); }
       by("k").checked = true; await wait(600);
-      await press("g"); await wait(700); fetch("/shown", { method: "POST", body: "[]" });
+      if (new URLSearchParams(location.search).get("demo") === "enter") await press("g", true); else await press("g");
+      await wait(700); fetch("/shown", { method: "POST", body: "[]" });
     })();
   },
   ajuste() {

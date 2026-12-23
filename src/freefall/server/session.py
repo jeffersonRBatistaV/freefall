@@ -1926,7 +1926,9 @@ class Session:
             clicks = []
             for c in (reply.get("clicks") or [])[:50]:
                 then = table(c["elements"])
-                if el := next(iter(table([c["element"]]).values()), None):
+                if c.get("element") is None:
+                    clicks.append((None, then))  # Enter
+                elif el := next(iter(table([c["element"]]).values()), None):
                     clicks.append((el, then))
             return table(reply.get("elements")), clicks
         except (ValueError, KeyError, TypeError) as exc:

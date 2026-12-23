@@ -349,17 +349,21 @@ def find(step: dict, values: list[str], elements: dict) -> tuple[int, dict] | No
 
 _ADDRESS = re.compile(r"address|direcci[oó]n|omnibox", re.I)
 _URLISH = re.compile(r"\S+[.:/]\S+")
+ENTER = "press enter"
 
 
 class Shown:
     """A row the user does while Freefall watches. What they typed is read from
-    the fields, once it is there: no key is ever recorded, and a password field
-    tells no value. What they pressed comes from the client."""
+    the fields, once it is there: of the keys only Enter is known, and a password
+    field tells no value. What they pressed comes from the client."""
 
     def __init__(self) -> None:
         self.values: dict[tuple, str] = {}
         self.steps: list[dict] = []
         self.at, self.before, self.text = 0, "", ""
+        self.form: dict[tuple, str] = {}  # what was filled in when Enter was pressed
+        self.kept = (0, "")  # at and before, should that Enter not have sent it
+        self.unsure = ""
 
     def look(self, elements: dict) -> None:
         now = {}
@@ -374,13 +378,15 @@ class Shown:
         for key, (el, value) in now.items():
             old = self.values.get(key)
             if old is not None and value != old and (value or kind_of(key) in TICKS):
+                if old and self.form.get(key) == old:
+                    self._not_sent()  # still filling it in: a new line, or a choice of a list
                 self._changed(el, old, value, elements)
         # A field that went away starts again when it comes back.
         self.values = {k: v for k, (_, v) in now.items()}
 
     def _changed(self, el: dict, old: str, value: str, elements: dict) -> None:
         tick = role(el) in TICKS
-        i = next((i for i, s in enumerate(self.steps) if i >= self.at and s["role"] == el["role"] and s["label"] == element_name(el)), None)
+        i = next((i for i, s in enumerate(self.steps) if i >= self.at and s.get("role") == el["role"] and s["do"] != "focus" and s["label"] == element_name(el)), None)
         if tick:
             if i is not None:
                 del self.steps[i]  # pressed again: as it was
@@ -388,21 +394,47 @@ class Shown:
             self.steps.append(step_of(Command("el_press", {"element": el}, "", 0), {**el, "value": old}, elements))
             return
         # The option of a drop-down is told by the value it left.
-        if self.steps and self.steps[-1]["do"] == "press" and self.steps[-1]["label"] == value:
+        if self.steps and self.steps[-1]["do"] == "press" and self.steps[-1].get("label") == value:
             self.steps.pop()
         if i is not None and i < len(self.steps):
             self.steps[i]["text"] = value
         else:
             self.steps.append(step_of(Command("el_type", {"element": el, "text": value}, "", 0), el, elements))
 
+    def _not_sent(self) -> None:
+        if self.form:
+            del self.steps[self.at - 1 : self.at + 1]
+            (self.at, self.before), self.form = self.kept, {}
+
+    def entered(self, elements: dict) -> None:
+        """Enter: it sends what was filled in. The page may be gone already."""
+        self.look(elements)
+        if not self.steps or self.steps[-1].get("line") == ENTER:
+            return  # before the row began, or the key held down
+        filled = [s for s in self.steps[self.at :] if s["do"] == "type"]
+        last = next((s for s in reversed(filled) if role(s) in _TEXT), None)
+        if last is None:
+            self.unsure = "Enter was pressed where no field had been filled in: press that button with the mouse"
+            return
+        self.kept, self.before = (self.at, self.before), self.text
+        self.form = {(s["role"], s["label"]): s["text"] for s in filled}
+        self.steps.append({k: last[k] for k in ("role", "label", "nth", "of")} | {"do": "focus"})
+        self.at = len(self.steps)
+        self.steps.append({"do": "line", "line": ENTER})
+
     def pressed(self, el: dict, elements: dict) -> None:
         self.look(elements)
+        # Enter that closed a drop-down, and the form is still there.
+        if self.form and self.at > 1 and role(self.steps[self.at - 2]) == "combobox" and all(self.values.get(k) == v for k, v in self.form.items()):
+            self._not_sent()
         if role(el) in _FIELDS or role(el) in TICKS or not element_name(el) or len(self.steps) >= MAX_STEPS:
             return
-        self.at, self.before = len(self.steps), self.text
+        self.at, self.before, self.form = len(self.steps), self.text, {}
         self.steps.append(step_of(Command("el_press", {"element": el}, "", 0), el, elements))
 
     def finish(self, name: str, after: str) -> tuple[Process, list[str]]:
+        if self.unsure:
+            raise ProcessError(self.unsure)
         steps, values, names = [], [], []
         for s in self.steps:
             s = dict(s)
@@ -411,8 +443,10 @@ class Shown:
                 names.append(s["label"][:60])
                 s["text"] = f"{MARK}{len(values) - 1}{END}"
             steps.append(s)
-        if not any(s["do"] == "press" for s in steps):
-            raise ProcessError("no button of this window was pressed with the mouse")
+        if not any(s["do"] == "press" or s.get("line") == ENTER for s in steps):
+            raise ProcessError("no button of this window was pressed with the mouse, nor Enter")
+        if any(s["do"] == "type" for s in steps[self.at + 1 :]):
+            raise ProcessError("the last fields were filled in but not sent: show it again up to where it is saved")
         if not 0 < len(values) <= MAX_VALUES:
             raise ProcessError("nothing was typed or chosen in a field that has a name")
         fields = [n if names.count(n) == 1 else f"{n} {names[: i + 1].count(n)}" for i, n in enumerate(names)]
