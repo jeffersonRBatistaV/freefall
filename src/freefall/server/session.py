@@ -1264,10 +1264,11 @@ class Session:
     async def keep_processes(self, b):
         """What the run was taught, for later tasks (also when it was stopped:
         the first row worked)."""
-        if self.learned is None or self.mode not in ("background", "drive"):
+        taught = getattr(b, "taught", ())
+        if not taught or self.learned is None or self.mode not in ("background", "drive"):
             return
         app = str(self.target_app or self.state.get("frontmost_app") or "")
-        for p in {p.name.casefold(): p for p in b.taught}.values():
+        for p in {p.name.casefold(): p for p in taught}.values():
             try:
                 if kept := self.learned.keep_process(p, app):
                     await self.tell_learned("skill", kept["id"], kept["name"])
@@ -1594,7 +1595,7 @@ class Session:
                 if folders is not None and folders.moved:  # however it ended: the app offers Undo
                     detail = json.dumps(dict(id=folders.id, n=len(folders.moved)))
                     await self.emit("computer.label.updated", label="Files moved", detail=detail)
-                if b._teaching is not None and result.status == "done":  # "learn this": no other row in this task
+                if getattr(b, "_teaching", None) is not None and result.status == "done":  # "learn this": no other row in this task
                     await b._taught()
                 await self.keep_processes(b)
                 if routine is None:
