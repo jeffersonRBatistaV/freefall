@@ -6,6 +6,7 @@
   <style>
     /* A transparent, click-through window over the screen: only the
        companion paints. It moves when the agent is about to act. */
+    :root { --mark: #0b58bf; --on-mark: #fff; --board: #0f2333; }
     html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
     #c {
       position: absolute;
@@ -28,9 +29,9 @@
       max-width: 320px;
       padding: 3px 8px;
       border-radius: 6px;
-      background: #6b55d9;
-      color: #fff;
-      font: 12px "Cascadia Mono", Consolas, monospace;
+      background: var(--mark);
+      color: var(--on-mark);
+      font: 600 13px/1.4 "Segoe UI Variable Text", "Segoe UI", sans-serif;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -48,13 +49,13 @@
       box-shadow: 0 2px 8px rgba(20, 33, 61, .35); transition: opacity .4s;
     }
     .tag.off { opacity: 0; }
-    .tag.card { background: #251d40 !important; font-weight: 400; padding: 10px 12px; }
+    .tag.card { background: var(--board) !important; font-weight: 400; padding: 10px 12px; }
     .tag.plain { background: none !important; box-shadow: none; text-shadow: 0 0 3px #000, 0 0 3px #000; }
     .tag.badge { min-width: 26px; padding: 2px 8px; border-radius: 13px; text-align: center; }
     /* What the microphone heard, while the panel is out of sight. */
     #heard {
       position: absolute; left: 50%; bottom: 72px; transform: translateX(-50%); max-width: min(760px, 80vw);
-      padding: 12px 20px; border-radius: 12px; background: #251d40; color: #fff; text-align: center;
+      padding: 12px 20px; border-radius: 12px; background: var(--board); color: #fff; text-align: center;
       font: 600 18px/1.4 "Segoe UI Variable Text", "Segoe UI", sans-serif; overflow-wrap: anywhere;
       box-shadow: 0 4px 16px rgba(20, 33, 61, .4); opacity: 0; transition: opacity .25s; pointer-events: none;
     }
@@ -68,10 +69,11 @@
 <body>
   <svg id="ink" aria-hidden="true"></svg>
   <div id="c" aria-hidden="true">
-    <svg viewBox="0 0 256 256"><path d="M128 20 L196 150 L144 140 L128 236 L112 140 L60 150 Z" fill="#ff7a59" stroke="#fff" stroke-width="14" stroke-linejoin="round" transform="rotate(-30 128 20)"/></svg>
+    <svg viewBox="0 0 256 256"><path d="M128 20 L196 150 L144 140 L128 236 L112 140 L60 150 Z" style="fill: var(--mark)" stroke="#fff" stroke-width="14" stroke-linejoin="round" transform="rotate(-30 128 20)"/></svg>
     <div id="line"></div>
   </div>
   <div id="heard" aria-hidden="true"></div>
+  <script src="i18n.js"></script>
   <script src="overlay.js"></script>
 </body>
 </html>

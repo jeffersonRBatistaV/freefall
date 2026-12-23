@@ -30,6 +30,8 @@ const VENDORS = [...Object.keys(KEY_OF), "lmstudio", "vllm", "chatgpt", "codex"]
 let snap = null;          // settings and which keys are saved
 let brain = { state: "idle", message: "" };
 let steps = null;         // the <ol> of the running task
+let running = false;      // a task of the brain's is under way
+let opened = false;       // the user opened the panel from the bar: it stays
 let stepItems = {};       // cmd_id -> <li>
 let talking = false;
 let handsFree = false;    // the microphone stays open between requests
@@ -70,30 +72,66 @@ async function call(cmd, args) {
 // ---------- status ----------
 
 function renderStatus() {
-  const dot = $("dot");
-  dot.className = "dot " + brain.state;
-  const text = { starting: t("brainStarting"), ready: t("brainReady"), error: t("brainError") }[brain.state] || t("noSession");
-  $("status-text").textContent = brain.state === "ready" && snap ? `${text} · ${snap.settings.provider}` : text;
+  $("dot").className = "dot " + brain.state;
+  $("status-text").textContent = { starting: t("brainStarting"), error: t("brainError") }[brain.state] || t("noSession");
   $("status").title = brain.message || "";
+  // All well needs no words; the model in use shows on the settings button.
+  $("status").hidden = brain.state === "ready";
+  if (snap) $("open-settings").title = `${t("settings")} (${snap.settings.provider})`;
 }
 
 // ---------- the main view ----------
 
 const NOTES = { "dry-run": "noteDryrun", background: "noteBackground", drive: "noteDrive", guide: "noteGuide" };
 
+const MODE_NAMES = { "dry-run": "dryrun", background: "background", drive: "drive", guide: "guide" };
+
 function renderMain() {
   const s = snap.settings;
   for (const b of document.querySelectorAll(".modes button")) {
-    b.setAttribute("aria-pressed", String(b.dataset.mode === s.mode));
+    b.setAttribute("aria-checked", String(b.dataset.mode === s.mode));
     b.disabled = b.dataset.mode === "drive" && !s.drive_allowed;
-    b.title = b.disabled ? t("driveOff") : "";
   }
-  $("mode-note").textContent = t(NOTES[s.mode] || "noteDryrun");
-  const key = s.shortcut.replace("Control", "Ctrl");
-  $("hint").innerHTML = "";
-  $("hint").append(s.stt ? t("hint", { key }) : t("hintNoVoice"));
+  $("drive-note").textContent = t(s.drive_allowed ? "noteDrive" : "driveOff");
+  $("scope-mode").textContent = t(MODE_NAMES[s.mode] || "dryrun");
+  $("scope-app").textContent = s.private_app ? appName(s.private_app) : t("wholeScreen");
+  $("scope").classList.toggle("driving", s.mode === "drive");
+  $("scope").title = t(NOTES[s.mode] || "noteDryrun");
+  $("hint").textContent = s.stt ? t("hint", { key: s.shortcut.replace("Control", "Ctrl") }) : t("hintNoVoice");
   $("talk").disabled = !s.stt || handsFree;
   $("hands").disabled = !s.stt;
+}
+
+// Send while there is something to send; Stop, in the same place, while a
+// task runs (both when the user writes to a task under way).
+function renderGo() {
+  const on = busy();
+  $("stop").classList.toggle("hidden", !on);
+  $("send").classList.toggle("hidden", on && !$("text").value.trim());
+}
+
+// Menus: one at a time; a click elsewhere or Escape closes them.
+const MENUS = { scope: "scope-menu", "chat-open": "chat-menu" };
+function menu(button, on) {
+  for (const [b, m] of Object.entries(MENUS)) {
+    const show = b === button && on;
+    $(m).hidden = !show;
+    $(b).setAttribute("aria-expanded", String(show));
+  }
+  if (!on) { wantedMode = null; document.querySelector(".target").classList.remove("wanted"); }
+}
+function wireMenus() {
+  for (const [b, m] of Object.entries(MENUS)) {
+    $(b).addEventListener("click", () => { menu(b, $(m).hidden); if (!$(m).hidden && b === "scope") refreshApps(); });
+  }
+  document.addEventListener("pointerdown", (e) => {
+    if (!e.target.closest(".pop, #scope, #chat-open")) menu(null, false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const open = Object.keys(MENUS).find((b) => !$(MENUS[b]).hidden);
+    if (open) { menu(null, false); $(open).focus(); }
+  });
 }
 
 async function refreshApps() {
@@ -105,7 +143,7 @@ async function refreshApps() {
   const names = apps.map((a) => a.name);
   if (s.private_app && !names.includes(s.private_app)) apps.unshift({ name: s.private_app, title: "" });
   for (const a of apps) {
-    const label = a.title ? `${a.name} — ${a.title.slice(0, 40)}` : a.name;
+    const label = a.title ? `${appName(a.name)}: ${a.title.slice(0, 40)}` : appName(a.name);
     pick.append(el("option", { value: a.name }, label));
   }
   pick.value = s.private_app || "";
@@ -137,13 +175,22 @@ function renderMoreApps(apps) {
       title();
     });
     const title = apps.find((a) => a.name === name)?.title;
-    return el("label", { class: "check" }, tick, el("span", {}, name, title ? el("small", {}, title.slice(0, 60)) : null));
+    return el("label", { class: "check" }, tick, el("span", {}, appName(name), title ? el("small", {}, title.slice(0, 60)) : null));
   }));
 }
 
+let wantedMode = null; // Background, chosen before its app
 async function setMode(mode, app) {
   const s = snap.settings;
-  if (mode === "background" && !app) { notice(t("pickApp")); return; }
+  if (mode === "background" && !app) {
+    wantedMode = mode;
+    notice(t("pickApp"));
+    document.querySelector(".target").classList.add("wanted");
+    $("app-pick").focus();
+    return;
+  }
+  wantedMode = null;
+  document.querySelector(".target").classList.remove("wanted");
   await call("set_mode", { mode, privateApp: app, privateOnly: s.private_only || false });
   s.mode = mode;
   s.private_app = app;
@@ -160,23 +207,66 @@ function feed(node) {
   return node;
 }
 function newTask(text) {
+  const fresh = !busy();
   feed(el("div", { class: "request" }, text));
-  if (!busy()) stepItems = {}; // said mid-task: the steps under way go on
-  steps = feed(el("ol", { class: "steps" }));
-  thinking = null;
+  if (fresh) stepItems = {}; // said mid-task: the steps under way go on
+  newLog();
 }
+// One line says what is being done now; the steps are behind it.
+function newLog() {
+  closeLog("");
+  steps = el("ol", { class: "steps" });
+  feed(el("details", { class: "log live" },
+    el("summary", {}, el("span", { class: "now" }, t("thinking")), el("span", { class: "count" })), steps));
+  renderGo();
+}
+const logOf = (list) => list?.closest(".log");
+function now(text) {
+  const line = logOf(steps)?.querySelector(".now");
+  if (line) line.textContent = text;
+}
+function countSteps() {
+  const n = steps.children.length;
+  logOf(steps).querySelector(".count").textContent = n === 1 ? t("oneStep") : t("nSteps", { n });
+}
+// The task ended: `how` is "good", "bad" or "" (nothing to say).
+function closeLog(how, text) {
+  const log = logOf(steps);
+  if (log) {
+    log.classList.remove("live");
+    if (how) log.classList.add(how);
+    if (text) log.querySelector(".now").textContent = text;
+    // Only an answer, no step: the answer says it all.
+    if (!steps.children.length && how !== "bad") log.remove();
+  }
+  steps = null;
+}
+// A background task works in another app: the panel gives way to the bar,
+// unless the user is in the middle of something here. (Drive: main.rs.)
+function shrink() {
+  if (snap.settings.mode !== "background" || opened || document.querySelector(".ask, .pop:not([hidden])")) return;
+  if ($("text").value.trim() || !$("sheet-view").classList.contains("hidden")) return;
+  invoke("shrink").catch(() => {});
+}
+function finish(how, text) {
+  running = false;
+  opened = false;
+  clearTimeout(waitTimer);
+  closeLog(how, text);
+  renderGo();
+}
+
 // What the user is saying, as understood so far.
 let hearing = null;
 function heard(text, last) {
   hearing ??= feed(el("div", { class: "request hearing" }));
   hearing.textContent = last ? text : `${text}…`;
   hearing.scrollIntoView({ block: "end" });
-  if (last) { sending?.remove(); hearing.classList.remove("hearing"); hearing = null; saveFeed(); }
+  if (last) { sending?.remove(); hearing.classList.remove("hearing"); hearing = null; if (!steps) newLog(); saveFeed(); }
 }
 let sending = null; // the Transcribing line, until the words are known
 function notHeard() { sending?.remove(); hearing?.remove(); hearing = null; }
 function label(text) { return feed(el("div", { class: "label" }, text)); }
-let thinking = null; // the Thinking line, removed when the first step shows
 
 function speak(text) {
   if (!snap.settings.speak_replies || !window.speechSynthesis) return;
@@ -229,10 +319,9 @@ function handleAgent(e) {
       break;
     case "ready": break;
     case "label":
-      // Only until the first step shows: the steps say it from then on.
-      if (e.label === "Thinking" && !(steps && steps.children.length) && !thinking) thinking = label(t("thinking"));
+      if (e.label === "Thinking") now(t("thinking"));
       // A whole file takes the model a while, and is no step of the client's.
-      if (e.label.startsWith("Writing ")) label(t("writing", { name: e.label.slice(8) }));
+      if (e.label.startsWith("Writing ")) { if (steps) now(t("writing", { name: e.label.slice(8) })); else label(t("writing", { name: e.label.slice(8) })); }
       break;
     case "heard":
       heard(e.text, e.last);
@@ -245,19 +334,19 @@ function handleAgent(e) {
       if (e.drawing.shape === "answer") { feed(el("div", { class: "reply" }, e.drawing.text)); speak(e.drawing.text); }
       break;
     case "planned": {
-      thinking?.remove();
-      thinking = null;
-      if (!steps) steps = feed(el("ol", { class: "steps" }));
-      const li = el("li", {}, el("code", {}, e.line), el("span", {}, "…"));
+      if (!steps) newLog();
+      const li = el("li", {}, el("b", {}, inWords(e.line)), el("span", {}, "…"), el("code", {}, e.line));
+      now(inWords(e.line));
       stepItems[e.cmd_id] = li;
       steps.append(li);
-      li.scrollIntoView({ block: "end" });
+      countSteps();
+      shrink();
       break;
     }
     case "result": {
       const li = stepItems[e.cmd_id];
       if (!li) break;
-      const mark = li.lastChild;
+      const mark = li.querySelector("span");
       if (e.ok) { mark.className = "ok"; mark.textContent = "✓"; }
       else { mark.className = "fail"; mark.textContent = (e.error || "failed").replace(/^bad_command: /, ""); }
       break;
@@ -269,22 +358,24 @@ function handleAgent(e) {
     case "task":
       // A task this window did not start (Claude Code over MCP): show what it is.
       if (e.state === "active" && e.title) touchChat(e.title); // a spoken request names the chat too
-      if (e.state === "active" && !steps) newTask(e.title);
-      if (e.state === "done") { label(t("done")); steps = null; }
-      else if (e.state === "stopped") { label(t("taskStopped")); steps = null; }
+      if (e.state === "active") { running = true; if (!steps) newTask(e.title); }
+      else if (e.state === "done") finish("good", t("done"));
+      else finish("bad", t("taskStopped"));
       saveHistory(e);
       break;
     case "error":
       notHeard();
       feed(el("div", { class: "error" }, e.message));
+      // Refused before it began (nothing heard, no key): nothing to stop.
+      if (!running) finish("");
       break;
     case "stopped":
       notHeard();
-      label(t("stopped"));
-      steps = null;
+      if (steps) finish("bad", t("stopped")); else label(t("stopped"));
       break;
     case "ended":
       if (e.reason) feed(el("div", { class: "error" }, t("sessionEnded", { why: e.reason })));
+      finish(e.reason ? "bad" : "", e.reason ? t("taskStopped") : "");
       break;
   }
 }
@@ -325,19 +416,40 @@ function saveFeed() {
   try { localStorage.setItem("chat:" + chatId, copy.innerHTML); } catch { /* full: keep going */ }
 }
 function renderChatPick() {
-  const pick = $("chat-pick");
-  pick.innerHTML = "";
-  for (const c of [...chats].sort((a, b) => b.updated - a.updated)) {
-    pick.append(el("option", { value: c.id }, c.title || t("untitledChat")));
-  }
-  pick.value = chatId;
+  const title = (c) => c.title || t("untitledChat");
+  $("chat-title").textContent = title(chats.find((c) => c.id === chatId) || {});
+  $("chat-list").replaceChildren(...[...chats].sort((a, b) => b.updated - a.updated).map((c) =>
+    el("button", { type: "button", class: "row-btn", "aria-current": String(c.id === chatId), onclick: () => { menu(null, false); switchChat(c.id); } }, title(c))));
 }
 function busy() { return !!steps; }
+// An empty chat offers the latest requests again; the examples only until
+// there is one.
+function showEmpty() {
+  if (!emptyTemplate) return;
+  const page = emptyTemplate.cloneNode(true);
+  const asked = [];
+  for (const c of [...chats].sort((a, b) => b.updated - a.updated)) {
+    const box = document.createElement("div");
+    box.innerHTML = localStorage.getItem("chat:" + c.id) || "";
+    for (const q of [...box.querySelectorAll(".request")].reverse()) {
+      const text = q.textContent.trim();
+      if (text && !text.startsWith(t("cloneApp") + ":") && !asked.includes(text)) asked.push(text);
+    }
+    if (asked.length >= 3) break;
+  }
+  if (asked.length) {
+    page.querySelector(".tries").replaceChildren(...asked.slice(0, 3).map((text) => el("button", { type: "button", "data-try": true, title: text }, text)));
+  }
+  $("feed").append(page);
+}
 function showChat() {
   const f = $("feed");
   f.innerHTML = localStorage.getItem("chat:" + chatId) || "";
-  if (!f.children.length && emptyTemplate) f.append(emptyTemplate.cloneNode(true));
-  steps = null; stepItems = {}; thinking = null;
+  if (!f.children.length) showEmpty();
+  steps = null; stepItems = {};
+  // Saved while a task ran: it is not running now.
+  for (const l of f.querySelectorAll(".log.live")) l.classList.remove("live");
+  renderGo();
   renderChatPick();
   saveChats();
   call("set_chat", { id: chatId }).catch(() => {});
@@ -392,18 +504,18 @@ async function sendText() {
   if (!text) return;
   if (!busy() && CLONE_WORDS.test(text)) { box.value = ""; await cloneRequest(text); return; }
   box.value = "";
+  menu(null, false);
   touchChat(text);
   newTask(text);
   saveFeed();
   waitForAnswer();
-  await call("send_text", { text }).catch(() => clearTimeout(waitTimer));
+  await call("send_text", { text }).catch(() => { clearTimeout(waitTimer); if (!running) finish(""); });
 }
 
 function talkState(state) {
   if (state === "ready" || state === "off") {
     handsFree = state === "ready";
-    $("hands").setAttribute("aria-pressed", String(handsFree));
-    $("hands").querySelector("span").textContent = t(handsFree ? "handsOn" : "handsOff");
+    $("hands").setAttribute("aria-checked", String(handsFree));
     talking = false;
     $("talk").classList.remove("listening");
     $("talk").disabled = handsFree || !snap.settings.stt;
@@ -414,7 +526,7 @@ function talkState(state) {
   if (state === "listening") {
     hearing?.remove();
     hearing = feed(el("div", { class: "request hearing" }, t("listening")));
-    steps = feed(el("ol", { class: "steps" })); stepItems = {};
+    if (!running) { closeLog(""); stepItems = {}; renderGo(); }
   }
   if (state === "sent") { sending?.remove(); sending = label(t("talkSent")); sending.classList.add("sending"); waitForAnswer(); }
 }
@@ -440,7 +552,7 @@ function renderClone(apps, { url = "", app = "", request = "" } = {}) {
   const id = `c-${crypto.randomUUID().slice(0, 13)}`;
   let looks = 0;
   const from = el("select", {}, el("option", { value: "" }, t("cloneWeb")),
-    apps.map((a) => el("option", { value: a.name }, a.title ? `${a.name} — ${a.title.slice(0, 40)}` : a.name)));
+    apps.map((a) => el("option", { value: a.name }, a.title ? `${appName(a.name)}: ${a.title.slice(0, 40)}` : appName(a.name))));
   from.value = app || (url || !apps.length ? "" : apps[0].name);
   const address = textInput(url, { placeholder: "https://" });
   const name = textInput(app || (url ? url.replace(/^https?:\/\//, "").split("/")[0] : ""), { maxlength: 60 });
@@ -523,6 +635,7 @@ function onClone(e) {
 function onFeedClick(e) {
   const b = e.target.closest("button");
   if (!b) return;
+  if (b.hasAttribute("data-try")) { $("text").value = b.textContent; $("text").focus(); renderGo(); return; }
   if (b.dataset.cloneOpen) call("clone_open", { id: b.dataset.cloneOpen, inFolder: false }).catch(() => {});
   else if (b.dataset.cloneFolder) call("clone_open", { id: b.dataset.cloneFolder, inFolder: true }).catch(() => {});
   else if (b.dataset.cloneStop) call("clone_stop").catch(() => {});
@@ -533,6 +646,8 @@ function onFeedClick(e) {
 function showSheet(on) {
   $("main-view").classList.toggle("hidden", on);
   $("sheet-view").classList.toggle("hidden", !on);
+  $("sheet-view").scrollTop = 0;
+  if (on) menu(null, false);
 }
 
 function field(labelText, input, help) {
@@ -846,27 +961,36 @@ function renderSettings() {
   };
   renderDrive();
 
+  const check = (box, name) => el("label", { class: "check" }, box, el("span", {}, t(name), el("small", {}, t(name + "Help"))));
+  const button = (name, onclick, cls = "btn") => el("button", { class: cls, type: "button", onclick }, t(name));
+  const panels = {
+    modelsSection: [provider.el, decider.el, stt.el, keysTitle, keysHelp, keysBox],
+    voiceSection: [field(t("language"), lang, t("languageHelp")), field(t("shortcut"), shortcut, t("shortcutHelp")), check(wordsBox, "liveWords"), check(speakBox, "speak")],
+    permitSection: [check(askBox, "askRisky"), check(privateBox, "privateOnly"), check(toolsBox, "shareTools"), check(rememberBox, "remember"),
+      el("div", { class: "line" }, button("forget", async () => { await call("forget_memory"); notice(t("forgotten")); })),
+      el("h2", {}, t("driveSection")), driveBox],
+    generalSection: [field(t("uiLanguage"), uiLang), check(companionBox, "companion"),
+      el("details", {}, el("summary", {}, t("advanced")),
+        el("div", { class: "line" }, button("restartBrain", () => call("restart_brain")), button("quit", () => call("quit"), "btn danger")))],
+  };
+  const pages = Object.entries(panels).map(([name, nodes]) => el("div", { class: "panel", role: "tabpanel", "aria-label": t(name) }, nodes));
+  const tabs = Object.keys(panels).map((name) => el("button", { type: "button", role: "tab" }, t(name)));
+  const openTab = (n) => {
+    tabs.forEach((b, i) => { b.setAttribute("aria-selected", String(i === n)); b.tabIndex = i === n ? 0 : -1; pages[i].hidden = i !== n; });
+    $("sheet-view").scrollTop = 0;
+  };
+  tabs.forEach((b, i) => {
+    b.addEventListener("click", () => openTab(i));
+    b.addEventListener("keydown", (e) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (step) { const n = (i + step + tabs.length) % tabs.length; openTab(n); tabs[n].focus(); }
+    });
+  });
+  openTab(0);
+
   root.append(
-    el("h1", {}, t("settings")),
-    el("h2", {}, t("modelsSection")),
-    provider.el, decider.el, stt.el,
-    keysTitle, keysHelp, keysBox,
-    el("h2", {}, t("voiceSection")),
-    field(t("language"), lang, t("languageHelp")),
-    field(t("shortcut"), shortcut, t("shortcutHelp")),
-    el("label", { class: "check" }, wordsBox, el("span", {}, t("liveWords"), el("small", {}, t("liveWordsHelp")))),
-    el("label", { class: "check" }, speakBox, el("span", {}, t("speak"), el("small", {}, t("speakHelp")))),
-    el("label", { class: "check" }, companionBox, el("span", {}, t("companion"), el("small", {}, t("companionHelp")))),
-    el("h2", {}, t("privacySection")),
-    el("label", { class: "check" }, privateBox, el("span", {}, t("privateOnly"), el("small", {}, t("privateOnlyHelp")))),
-    el("label", { class: "check" }, toolsBox, el("span", {}, t("shareTools"), el("small", {}, t("shareToolsHelp")))),
-    el("label", { class: "check" }, rememberBox, el("span", {}, t("remember"), el("small", {}, t("rememberHelp")))),
-    el("div", { class: "steps-nav" }, el("span"),
-      el("button", { class: "btn", type: "button", onclick: async () => { await call("forget_memory"); notice(t("forgotten")); } }, t("forget"))),
-    el("h2", {}, t("driveSection")), driveBox,
-    el("label", { class: "check" }, askBox, el("span", {}, t("askRisky"), el("small", {}, t("askRiskyHelp")))),
-    field(t("uiLanguage"), uiLang),
-    el("div", { class: "steps-nav" },
+    el("div", { class: "tabs", role: "tablist", "aria-label": t("settings") }, tabs), ...pages,
+    el("div", { class: "steps-nav save-bar" },
       el("button", { class: "btn", type: "button", onclick: () => showSheet(false) }, t("cancel")),
       el("button", { class: "btn primary", type: "button", onclick: async () => {
         if (!provider.value()) { notice(t("pickPlanner")); return; }
@@ -880,10 +1004,6 @@ function renderSettings() {
         showSheet(false);
         notice(t("saved"));
       } }, t("save"))),
-    el("details", {}, el("summary", {}, t("advanced")),
-      el("div", { class: "steps-nav" },
-        el("button", { class: "btn", type: "button", onclick: () => call("restart_brain") }, t("restartBrain")),
-        el("button", { class: "btn danger", type: "button", onclick: () => call("quit") }, t("quit")))),
   );
 }
 
@@ -905,9 +1025,9 @@ async function main() {
   emptyTemplate = $("empty").cloneNode(true);
   loadChats();
   showChat();
-  $("chat-pick").addEventListener("change", (e) => switchChat(e.target.value));
+  wireMenus();
   $("new-chat").addEventListener("click", newChat);
-  $("delete-chat").addEventListener("click", deleteChat);
+  $("delete-chat").addEventListener("click", () => { deleteChat(); if (!deleteArmed) menu(null, false); });
   $("clone-app").addEventListener("click", async () => {
     renderClone(await call("list_apps").catch(() => []));
     showSheet(true);
@@ -917,13 +1037,15 @@ async function main() {
   await listen("agent", (ev) => onAgent(ev.payload));
   await listen("brain", (ev) => { brain = ev.payload; renderStatus(); if (brain.state === "error") notice(brain.message); });
   await listen("talk", (ev) => talkState(ev.payload));
+  await listen("opened", () => { opened = true; });
   await listen("notice", (ev) => notice(ev.payload));
 
   for (const b of document.querySelectorAll(".modes button")) {
     b.addEventListener("click", () => setMode(b.dataset.mode, $("app-pick").value));
   }
-  $("app-pick").addEventListener("change", () => setMode(snap.settings.mode, $("app-pick").value));
+  $("app-pick").addEventListener("change", () => setMode(wantedMode || snap.settings.mode, $("app-pick").value).catch(() => {}));
   $("refresh-apps").addEventListener("click", refreshApps);
+  $("text").addEventListener("input", renderGo);
   $("composer").addEventListener("submit", (e) => { e.preventDefault(); sendText(); });
   $("text").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); } });
   $("stop").addEventListener("click", () => call("stop").catch(() => {}));

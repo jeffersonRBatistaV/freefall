@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "The panel and the companion overlay: events and their own window only.",
-  "windows": ["main", "overlay"],
+  "windows": ["main", "overlay", "bar"],
   "permissions": [
     "core:default",
     "core:window:allow-hide",

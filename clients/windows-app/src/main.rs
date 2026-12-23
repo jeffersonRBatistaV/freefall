@@ -65,7 +65,7 @@ struct Shared {
     chat: Mutex<String>,
     /// The request running now.
     current: Mutex<Option<memory::Current>>,
-    /// The panel minimized itself for a Drive task (step_aside).
+    /// The panel minimized itself for a task, and the bar shows (step_aside).
     stepped_aside: std::sync::atomic::AtomicBool,
 }
 
@@ -322,6 +322,7 @@ fn forward(app: &AppHandle, event: Event) {
         let shared = app.state::<Shared>();
         shared.session.lock().unwrap().take();
     }
+    let _ = app.emit_to("bar", "agent", &event);
     let _ = app.emit_to("main", "agent", &event);
 }
 
@@ -345,6 +346,7 @@ fn companion(app: &AppHandle, at: Option<(f64, f64)>, line: &str) {
         Some((x, y)) => {
             let (ox, oy, scale) = origin(&overlay);
             let _ = overlay.show();
+    unseen(&overlay);
             Companion {
                 visible: true,
                 x: (x - ox) / scale,
@@ -375,6 +377,7 @@ fn draw(app: &AppHandle, d: &Drawing) {
         *p = [(p[0] - ox) / scale, (p[1] - oy) / scale];
     }
     let _ = overlay.show();
+    unseen(&overlay);
     let _ = app.emit_to("overlay", "draw", d);
 }
 
@@ -387,6 +390,7 @@ fn caption(app: &AppHandle, text: &str) {
     let Some(overlay) = app.get_webview_window("overlay") else { return };
     if !seen {
         let _ = overlay.show();
+    unseen(&overlay);
     }
     let _ = app.emit_to("overlay", "heard", if seen { "" } else { text });
 }
@@ -575,36 +579,116 @@ fn send_text(app: AppHandle, state: State, text: String) -> Result<(), String> {
     send(&state, Command::Text(text))
 }
 
+fn driving(app: &AppHandle) -> bool {
+    app.state::<Shared>().session.lock().unwrap().as_ref().is_some_and(|(_, m, _)| *m == Mode::Drive)
+}
+
 /// In Drive, the panel gets out of the way before the screen is captured:
 /// left in front it is what the model sees and clicks (it once typed the
 /// request into the panel's own box). It comes back when the task ends.
 fn step_aside(app: &AppHandle) {
-    let drive = app.state::<Shared>().session.lock().unwrap().as_ref().is_some_and(|(_, m, _)| *m == Mode::Drive);
-    if !drive {
-        return;
-    }
-    if let Some(w) = app.get_webview_window("main")
-        && w.is_visible().unwrap_or(false)
-        && !w.is_minimized().unwrap_or(false)
-    {
-        let _ = w.minimize();
-        app.state::<Shared>().stepped_aside.store(true, std::sync::atomic::Ordering::SeqCst);
-        // Let the minimize animation finish before the frame is taken.
+    // Let the minimize animation finish before the frame is taken.
+    if driving(app) && give_way(app, true) {
         std::thread::sleep(std::time::Duration::from_millis(350));
     }
 }
 
-/// The task ended: bring the panel back if it stepped aside for it.
+/// The panel minimizes and the bar takes its place. False: it was not in sight.
+fn give_way(app: &AppHandle, drive: bool) -> bool {
+    let Some(w) = app.get_webview_window("main") else { return false };
+    if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
+        return false;
+    }
+    if let Err(e) = show_bar(app, &w, drive) {
+        eprintln!("bar: {e}");
+    }
+    set_minimized(&w, true, false);
+    app.state::<Shared>().stepped_aside.store(true, std::sync::atomic::Ordering::SeqCst);
+    true
+}
+
+/// The bar: bottom right of the panel's monitor, over the taskbar's edge.
+/// In Drive the mouse passes through it, so the task never clicks it.
+fn show_bar(app: &AppHandle, panel: &tauri::WebviewWindow, drive: bool) -> tauri::Result<()> {
+    let Some(bar) = app.get_webview_window("bar") else { return Ok(()) };
+    if let Some(m) = panel.current_monitor()?.or(app.primary_monitor()?) {
+        let (area, scale) = (m.work_area(), m.scale_factor());
+        let (w, h) = ((BAR.0 * scale) as i32, (BAR.1 * scale) as i32);
+        let gap = (16.0 * scale) as i32;
+        let x = area.position.x + area.size.width as i32 - w - gap;
+        let y = area.position.y + area.size.height as i32 - h - gap;
+        bar.set_position(tauri::PhysicalPosition::new(x, y))?;
+        bar.set_size(tauri::PhysicalSize::new(w, h))?;
+    }
+    bar.set_ignore_cursor_events(drive)?;
+    app.emit_to("bar", "bar", drive)?;
+    bar.show()?;
+    // Windows forgets this when the window hides.
+    unseen(&bar);
+    Ok(())
+}
+
+/// The panel's page asks for it when a background task takes its first step.
+#[tauri::command]
+fn shrink(app: AppHandle) {
+    if !driving(&app) {
+        give_way(&app, false);
+    }
+}
+
+/// The bar was clicked: the panel is back, and stays for this task.
+#[tauri::command]
+fn open_panel(app: AppHandle) {
+    show_main(&app);
+}
+
+fn hide_bar(app: &AppHandle) {
+    if let Some(bar) = app.get_webview_window("bar") {
+        let _ = bar.hide();
+    }
+}
+
+/// The task ended or asks something: bring the panel back if it stepped
+/// aside. After a background task the user is at work in another app: the
+/// panel shows, but the keyboard stays where it is.
 fn come_back(app: &AppHandle) {
     if app.state::<Shared>().stepped_aside.swap(false, std::sync::atomic::Ordering::SeqCst)
         && let Some(w) = app.get_webview_window("main")
     {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
+        hide_bar(app);
+        if driving(app) {
+            set_minimized(&w, false, true);
+            let _ = w.show();
+            let _ = w.set_focus();
+        } else {
+            set_minimized(&w, false, false);
+        }
         // Windows may refuse the focus to a background app: flash it then.
         let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
     }
+}
+
+/// Minimize or restore through Windows itself. Tauri keeps its own idea of
+/// whether the window is minimized, and has no restore that leaves the
+/// keyboard alone; mixing the two, the second minimize did nothing.
+#[cfg(windows)]
+fn set_minimized(w: &tauri::WebviewWindow, on: bool, focus: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, ShowWindow};
+    if let Ok(hwnd) = w.hwnd() {
+        let how = if on {
+            SW_MINIMIZE
+        } else if focus {
+            SW_RESTORE
+        } else {
+            SW_SHOWNOACTIVATE
+        };
+        // SAFETY: hwnd is this app's own live window.
+        let _ = unsafe { ShowWindow(windows::Win32::Foundation::HWND(hwnd.0), how) };
+    }
+}
+#[cfg(not(windows))]
+fn set_minimized(w: &tauri::WebviewWindow, on: bool, _focus: bool) {
+    let _ = if on { w.minimize() } else { w.unminimize() };
 }
 
 #[tauri::command]
@@ -880,9 +964,16 @@ fn register_shortcut(app: &AppHandle, old: &str, new: &str) -> Result<(), String
 // ---- windows and tray ----
 
 fn show_main(app: &AppHandle) {
+    if app.state::<Shared>().stepped_aside.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        // Opened by hand mid-task, from the tray or a second launch.
+        hide_bar(app);
+        let _ = app.emit_to("main", "opened", ());
+    }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
-        let _ = w.unminimize();
+        if w.is_minimized().unwrap_or(false) {
+            set_minimized(&w, false, true);
+        }
         let _ = w.set_focus();
     }
 }
@@ -906,14 +997,39 @@ fn build_overlay(app: &AppHandle) -> tauri::Result<()> {
         .inner_size(size.width, size.height)
         .build()?;
     w.set_ignore_cursor_events(true)?;
-    // You see the companion; the model's screenshots do not.
+    unseen(&w);
+    build_bar(app)
+}
+
+/// The bar's size, in logical pixels.
+const BAR: (f64, f64) = (380.0, 52.0);
+
+fn build_bar(app: &AppHandle) -> tauri::Result<()> {
+    let w = WebviewWindowBuilder::new(app, "bar", WebviewUrl::App("bar.html".into()))
+        .title("Freefall bar")
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .focusable(false) // Stop pressed: the user's app keeps the keyboard
+        .shadow(false)
+        .resizable(false)
+        .visible(false)
+        .inner_size(BAR.0, BAR.1)
+        .build()?;
+    unseen(&w);
+    Ok(())
+}
+
+/// You see the companion and the bar; the model's screenshots do not.
+fn unseen(w: &tauri::WebviewWindow) {
     #[cfg(windows)]
     if let Ok(hwnd) = w.hwnd() {
         use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
         // SAFETY: hwnd is this app's own live window.
         let _ = unsafe { SetWindowDisplayAffinity(windows::Win32::Foundation::HWND(hwnd.0), WDA_EXCLUDEFROMCAPTURE) };
     }
-    Ok(())
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -984,6 +1100,8 @@ fn main() {
             set_mode,
             send_text,
             stop,
+            shrink,
+            open_panel,
             confirm,
             consent,
             talk,

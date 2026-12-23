@@ -2,6 +2,27 @@
 // (replies, errors) arrive in the language the model uses.
 const STRINGS = {
   en: {
+    whereLabel: "Where",
+    try1: "What is on my screen right now?",
+    try2: "Open Notepad and write a shopping list",
+    try3: "Sum up the page I have open",
+    oneStep: "1 step",
+    openPanel: "Open Freefall",
+    escTwice: "Esc twice stops",
+    nSteps: "{n} steps",
+    permitSection: "Permissions",
+    generalSection: "General",
+    do_press: "Presses {what}",
+    do_control: "Presses a control",
+    do_type: "Writes “{what}”",
+    do_click: "Clicks",
+    do_open: "Opens {what}",
+    do_scroll: "Scrolls",
+    do_wait: "Waits a moment",
+    do_drag: "Drags",
+    do_note: "Takes a note",
+    do_focus: "Goes to a field",
+    do_point: "Points at something",
     settings: "Settings",
     mode: "Mode",
     dryrun: "Dry-run",
@@ -19,14 +40,14 @@ const STRINGS = {
     send: "Send",
     consentBody: "While a task runs, Freefall sends your screen, what you type or say and the text of the app you use to: {whom}. No screenshot is sent before you accept.",
     consentLocal: "only the brain on this computer (no hosted service)",
-    hint: "Hold {key} anywhere to talk. Esc twice stops everything.",
-    hintNoVoice: "Pick a speech-to-text service in Settings to talk. Esc twice stops everything.",
+    hint: "Hold {key} to talk. Esc twice stops.",
+    hintNoVoice: "To talk, pick a voice service in Settings.",
     noteDryrun: "Shows where it would act. Clicks and types nothing.",
     noteBackground: "Acts inside the app you pick. Your pointer never moves.",
     noteDrive: "Uses your real mouse and keyboard. Touch them to take over.",
     noteGuide: "Explains and points. Never acts.",
     driveOff: "Drive is off. Allow it in Settings.",
-    pickApp: "Background acts inside one app: pick it above.",
+    pickApp: "Background acts inside one app: pick it in the list.",
     moreApps: "Let the task use other apps too",
     moreAppsN: "Other apps the task can use: {n}",
     moreAppsHelp: "The task can move between the apps you tick. It never sees or touches the others.",
@@ -39,8 +60,7 @@ const STRINGS = {
     writing: "Writing the file {name}…",
     listening: "Listening…",
     talkSent: "Sent. Transcribing…",
-    handsOff: "Talk hands-free",
-    handsOn: "Listening: just speak. Click to turn off",
+    handsOff: "Hands-free",
     handsHelp: "The microphone stays open and what you say is sent when you stop. Everything said near it counts as a request. It turns off after 3 minutes of silence.",
     stopped: "Stopped. Ask again to go on.",
     done: "Done",
@@ -197,6 +217,27 @@ const STRINGS = {
     needKey: "Paste a key for {name} first.",
   },
   es: {
+    whereLabel: "Dónde",
+    try1: "¿Qué hay ahora en mi pantalla?",
+    try2: "Abre el Bloc de notas y escribe una lista de la compra",
+    try3: "Resume la página que tengo abierta",
+    oneStep: "1 paso",
+    openPanel: "Abrir Freefall",
+    escTwice: "Esc dos veces: parar",
+    nSteps: "{n} pasos",
+    permitSection: "Permisos",
+    generalSection: "General",
+    do_press: "Pulsa {what}",
+    do_control: "Pulsa un control",
+    do_type: "Escribe «{what}»",
+    do_click: "Hace clic",
+    do_open: "Abre {what}",
+    do_scroll: "Se desplaza",
+    do_wait: "Espera un momento",
+    do_drag: "Arrastra",
+    do_note: "Toma nota",
+    do_focus: "Va a un campo",
+    do_point: "Señala algo",
     settings: "Ajustes",
     mode: "Modo",
     dryrun: "Simular",
@@ -214,14 +255,14 @@ const STRINGS = {
     send: "Enviar",
     consentBody: "Mientras una tarea esté en marcha, Freefall envía tu pantalla, lo que escribes o dices y el texto de la app que usas a: {whom}. No se envía ninguna captura antes de que aceptes.",
     consentLocal: "solo el cerebro de esta computadora (ningún servicio en línea)",
-    hint: "Mantén {key} en cualquier app para hablar. Esc dos veces lo detiene todo.",
-    hintNoVoice: "Elige un servicio de voz a texto en Ajustes para hablar. Esc dos veces lo detiene todo.",
+    hint: "{key} para hablar. Esc dos veces: parar.",
+    hintNoVoice: "Para hablar, elige un servicio de voz en Ajustes.",
     noteDryrun: "Muestra dónde actuaría. No hace clic ni escribe.",
     noteBackground: "Actúa dentro de la app que elijas. Tu puntero no se mueve.",
     noteDrive: "Usa tu ratón y teclado reales. Tócalos para retomar el control.",
     noteGuide: "Explica y señala. Nunca actúa.",
     driveOff: "Conducir está desactivado. Actívalo en Ajustes.",
-    pickApp: "Segundo plano actúa dentro de una app: elígela arriba.",
+    pickApp: "Segundo plano actúa dentro de una app: elígela en la lista.",
     moreApps: "Permitir que la tarea use otras apps",
     moreAppsN: "Otras apps que puede usar la tarea: {n}",
     moreAppsHelp: "La tarea puede cambiar entre las apps que marques. Las demás no las ve ni las toca.",
@@ -234,8 +275,7 @@ const STRINGS = {
     writing: "Escribiendo el archivo {name}…",
     listening: "Escuchando…",
     talkSent: "Enviado. Transcribiendo…",
-    handsOff: "Hablar sin manos",
-    handsOn: "Escuchando: solo habla. Clic para apagar",
+    handsOff: "Manos libres",
     handsHelp: "El micrófono queda abierto y lo que dices se envía cuando callas. Todo lo que se diga cerca cuenta como petición. Se apaga tras 3 minutos de silencio.",
     stopped: "Detenido. Pídelo otra vez para seguir.",
     done: "Hecho",
@@ -401,6 +441,7 @@ function setLanguage(pref) {
   LANG = pref && pref !== "auto" ? pref : auto;
   if (!STRINGS[LANG]) LANG = "en";
   document.documentElement.lang = LANG;
+  localStorage.setItem("lang", LANG); // for the overlay
   for (const el of document.querySelectorAll("[data-i18n]")) el.textContent = t(el.dataset.i18n);
   for (const el of document.querySelectorAll("[data-i18n-title]")) el.title = t(el.dataset.i18nTitle);
   for (const el of document.querySelectorAll("[data-i18n-placeholder]")) el.placeholder = t(el.dataset.i18nPlaceholder);
@@ -411,4 +452,29 @@ function t(key, vars = {}) {
   let s = (STRINGS[LANG] && STRINGS[LANG][key]) || STRINGS.en[key] || key;
   for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, v);
   return s;
+}
+
+// Programs by the name people know, not their file's.
+const APP_NAMES = { chrome: "Chrome", msedge: "Edge", firefox: "Firefox", soffice: "LibreOffice", winword: "Word", excel: "Excel", powerpnt: "PowerPoint", notepad: "Notepad", explorer: "Explorer", code: "VS Code", outlook: "Outlook" };
+function appName(file) {
+  const name = file.replace(/\.(exe|bin)$/i, "");
+  return APP_NAMES[name.toLowerCase()] || name.charAt(0).toUpperCase() + name.slice(1);
+}
+const KEY_WORDS = { return: "Enter", escape: "Esc", control: "Ctrl", ctrl: "Ctrl", cmd: "Win", option: "Alt", tab: "Tab", up: "↑", down: "↓", left: "←", right: "→" };
+const keyWords = (keys) => keys.trim().split("+").map((k) => KEY_WORDS[k.toLowerCase()] || k.charAt(0).toUpperCase() + k.slice(1)).join("+");
+
+// A command line of the agent's, as a person would say it. One it has no
+// words for stays as it is.
+function inWords(line) {
+  const verb = line.split(" ")[0];
+  const text = line.match(/"((?:[^"\\]|\\.)*)"/)?.[1].replace(/\\[nrt]/g, " ").replace(/\\(.)/g, "$1").trim() || "";
+  const what = text.length > 60 ? text.slice(0, 59) + "…" : text;
+  switch (verb) {
+    case "press": return /^press #/.test(line) ? t("do_control") : t("do_press", { what: keyWords(line.slice(6)) });
+    case "type": return t("do_type", { what });
+    case "open": return t("do_open", { what: appName(what) });
+    case "click": case "double": return t("do_click");
+    case "scroll": case "wait": case "drag": case "note": case "focus": case "point": return t("do_" + verb);
+    default: return line;
+  }
 }

@@ -9,7 +9,9 @@ window.__TAURI__.event.listen("companion", (ev) => {
     c.classList.remove("on");
     return;
   }
-  line.textContent = p.line;
+  // The panel's language, kept by its page.
+  LANG = localStorage.getItem("lang") || "en";
+  line.textContent = inWords(p.line);
   c.style.transform = `translate(${p.x}px, ${p.y}px)`;
   c.classList.add("on");
   // Nothing new for a while: fade out rather than linger over the app.
@@ -109,7 +111,7 @@ function paint(d) {
   if (!d.points.length) return;
   if (d.id) for (const o of shown.filter((o) => o.id === d.id)) drop(o);
   if (shown.length >= MAX_SHOWN) drop(shown.find((o) => !o.keep) || shown[0]);
-  const color = d.color?.startsWith("#") ? d.color : NAMES[d.color] || "#ff7a59";
+  const color = d.color?.startsWith("#") ? d.color : NAMES[d.color] || "#0b58bf";
   const xs = d.points.map((p) => p[0]), ys = d.points.map((p) => p[1]);
   const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
   const nodes = [];
