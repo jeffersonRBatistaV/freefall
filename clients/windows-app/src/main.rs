@@ -81,6 +81,13 @@ struct Shared {
     current: Mutex<Option<memory::Current>>,
     /// What the request under way has taken so far.
     taking: Mutex<Option<tasks::Running>>,
+    /// Sends counting down, by confirmation id.
+    /// The app the user had in front when this session began, if the task
+    /// picks its own.
+    began_in: Mutex<Option<String>>,
+    /// The companion already stands somewhere for this task.
+    placed: std::sync::atomic::AtomicBool,
+    counting: Mutex<std::collections::HashSet<String>>,
     /// The same panel on a phone or another computer (remote.rs).
     remote: Arc<remote::Hub>,
     /// The panel minimized itself for a task, and the bar shows (step_aside).
@@ -219,8 +226,14 @@ fn open_session(app: &AppHandle) {
     };
     let s = shared.settings.lock().unwrap().clone();
     let mode = parse_mode(&s.mode);
-    let private = (!s.private_app.is_empty() && (s.private_only || mode == Mode::Background))
-        .then(|| s.private_app.clone());
+    let any = mode == Mode::Background && s.any_app;
+    *shared.began_in.lock().unwrap() = if any { front_app() } else { None };
+    let private = if any {
+        Some(ANY.to_string())
+    } else {
+        (!s.private_app.is_empty() && (s.private_only || mode == Mode::Background))
+        .then(|| s.private_app.clone())
+    };
     let spec = SessionSpec {
         brain_url: url,
         owner_token: Some(token),
@@ -354,8 +367,56 @@ fn on_top(app: &AppHandle, on: bool) {
     }
 }
 
+fn working(app: &AppHandle) -> bool {
+    app.state::<Shared>().taking.lock().unwrap().is_some()
+}
+
+/// The companion's last look at a task. Taken over by the user: it waits.
+fn how_it_ended(state: &str, taken_over: bool) -> &'static str {
+    match state {
+        "done" => "done",
+        "dismissed" => "off",
+        _ if taken_over => "pause",
+        _ => "error",
+    }
+}
+
+fn in_sight(app: &AppHandle, label: &str) -> bool {
+    app.get_webview_window(label).is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true))
+}
+
+/// A send is about to go: it stays in sight for a few seconds, with a way to
+/// cancel, and then goes. With neither the bar nor the panel to show it, it
+/// waits for the user's yes like any other question.
+fn count_down(app: &AppHandle, id: &str, seconds: f64) {
+    if in_sight(app, "bar") {
+        // In Drive the mouse passes through the bar; not while it asks.
+        if let Some(bar) = app.get_webview_window("bar") {
+            let _ = bar.set_ignore_cursor_events(false);
+        }
+    } else {
+        on_top(app, true);
+        come_back(app);
+        if !in_sight(app, "main") {
+            return;
+        }
+    }
+    app.state::<Shared>().counting.lock().unwrap().insert(id.to_string());
+    let (app, id) = (app.clone(), id.to_string());
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
+        // Answered, cancelled or stopped meanwhile: it is no longer here.
+        if app.state::<Shared>().counting.lock().unwrap().contains(&id) {
+            let _ = answer(&app, "timer", id, true, None);
+        }
+    });
+}
+
 /// One session event: to the panel, and the companion's part to the overlay.
-fn forward(app: &AppHandle, event: Event) {
+fn forward(app: &AppHandle, mut event: Event) {
+    if let Event::Confirm { auto: true, countdown_s, .. } = &mut event {
+        *countdown_s = f64::from(app.state::<Shared>().settings.lock().unwrap().send_wait.clamp(1, 60));
+    }
     #[cfg(debug_assertions)]
     if let Some(p) = std::env::var_os("FREEFALL_TEST_EVENTS") {
         use std::io::Write;
@@ -377,24 +438,43 @@ fn forward(app: &AppHandle, event: Event) {
             eprintln!("usage: {e}");
         }
     }
+    // Read before `measure` lets go of it.
+    let taken_over = app.state::<Shared>().taking.lock().unwrap().as_ref().is_some_and(|t| t.taken_over);
     measure(app, &event);
+    if matches!(event, Event::Task { .. } | Event::Stopped | Event::Ended { .. }) {
+        app.state::<Shared>().counting.lock().unwrap().clear();
+    }
     app.state::<Shared>().remote.publish("agent", serde_json::to_value(&event).unwrap_or_default());
     match &event {
-        Event::Planned { x: Some(x), y: Some(y), line, .. } => companion(app, Some((*x, *y)), line),
+        Event::Planned { x: Some(x), y: Some(y), line, .. } => companion(app, (*x, *y), line),
+        Event::Label { label, .. } if working(app) => match label.as_str() {
+            "Thinking" => {
+                let asked = app.state::<Shared>().current.lock().unwrap().as_ref().map(|c| c.request.clone());
+                mood(app, "think", asked.as_deref());
+            }
+            "Waiting for you" => mood(app, "pause", None),
+            _ => {}
+        },
         Event::Draw { drawing } => draw(app, drawing),
-        Event::Heard { text, .. } => caption(app, text),
+        Event::Heard { text, .. } => {
+            caption(app, text);
+            if !working(app) {
+                mood(app, "listen", None);
+            }
+        }
         Event::Task { state, .. } if state == "active" => on_top(app, false),
-        Event::Task { .. } => {
-            companion(app, None, "");
+        Event::Task { state, .. } => {
+            mood(app, how_it_ended(state, taken_over), None);
             on_top(app, true);
             come_back(app);
         }
         Event::Stopped | Event::Ended { .. } => {
             let _ = app.emit_to("overlay", "draw", Drawing { shape: "clear".into(), ..Default::default() });
-            companion(app, None, "");
+            mood(app, "off", None);
             on_top(app, true);
             come_back(app);
         }
+        Event::Confirm { auto: true, id, countdown_s, .. } => count_down(app, id, *countdown_s),
         Event::Confirm { .. } | Event::ConsentNeeded { .. } => {
             on_top(app, true);
             come_back(app);
@@ -416,42 +496,55 @@ fn forward(app: &AppHandle, event: Event) {
     let _ = app.emit_to("main", "agent", &event);
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Default, Serialize)]
 struct Companion {
-    visible: bool,
-    /// CSS pixels in the overlay window.
-    x: f64,
-    y: f64,
-    line: String,
+    /// idle, listen, think, work, pause, error, done, or off.
+    state: &'static str,
+    /// CSS pixels in the overlay window; None: it stays where it is.
+    x: Option<f64>,
+    y: Option<f64>,
+    /// The command under way, or other words to show. Neither: the state's own.
+    line: Option<String>,
+    text: Option<String>,
 }
 
-/// Move the companion to a global screen point (physical pixels), or hide it.
-fn companion(app: &AppHandle, at: Option<(f64, f64)>, line: &str) {
+/// The companion flies to a global screen point (physical pixels) for `line`.
+fn companion(app: &AppHandle, at: (f64, f64), line: &str) {
+    show_companion(app, Some(at), Companion { state: "work", line: Some(line.into()), ..Default::default() });
+}
+
+/// What the companion looks like now, where it already is. The first time in
+/// a task it starts at the user's pointer.
+fn mood(app: &AppHandle, state: &'static str, text: Option<&str>) {
+    let start = if app.state::<Shared>().placed.load(std::sync::atomic::Ordering::SeqCst) {
+        None
+    } else {
+        app.cursor_position().ok().map(|p| (p.x + 24.0, p.y + 24.0))
+    };
+    show_companion(app, start, Companion { state, text: text.map(str::to_string), ..Default::default() });
+}
+
+fn show_companion(app: &AppHandle, at: Option<(f64, f64)>, mut what: Companion) {
+    use std::sync::atomic::Ordering::SeqCst;
     let shared = app.state::<Shared>();
     if !shared.settings.lock().unwrap().companion {
         return;
     }
     let Some(overlay) = app.get_webview_window("overlay") else { return };
-    let payload = match at {
-        Some((x, y)) => {
-            let (ox, oy, scale) = origin(&overlay, Some((x, y)));
-            let _ = overlay.show();
-    unseen(&overlay);
-            Companion {
-                visible: true,
-                x: (x - ox) / scale,
-                y: (y - oy) / scale,
-                line: line.to_string(),
-            }
-        }
-        None => Companion {
-            visible: false,
-            x: 0.0,
-            y: 0.0,
-            line: String::new(),
-        },
-    };
-    let _ = app.emit_to("overlay", "companion", payload);
+    if let Some((x, y)) = at {
+        let (ox, oy, scale) = origin(&overlay, at);
+        (what.x, what.y) = (Some((x - ox) / scale), Some((y - oy) / scale));
+        shared.placed.store(true, SeqCst);
+    }
+    // The next task starts at the pointer again.
+    if matches!(what.state, "off" | "done" | "error") {
+        shared.placed.store(false, SeqCst);
+    }
+    if what.state != "off" {
+        let _ = overlay.show();
+        unseen(&overlay);
+    }
+    let _ = app.emit_to("overlay", "companion", what);
 }
 
 /// A drawing on the overlay, in its CSS pixels. An `answer` is text for the
@@ -629,6 +722,13 @@ fn list_apps() -> Vec<AppInfo> {
     Vec::new()
 }
 
+/// "Freefall picks the app", as the panel and the session write it.
+const ANY: &str = "*";
+
+fn front_app() -> Option<String> {
+    list_apps().into_iter().next().map(|a| a.name)
+}
+
 /// Switch mode (and app): a new session, as the brain is told the mode
 /// when the session starts.
 #[tauri::command]
@@ -641,6 +741,7 @@ fn set_mode(
     more_apps: Option<Vec<String>>,
 ) -> Result<(), String> {
     let m = Mode::parse(&mode).ok_or("unknown mode")?;
+    let any = private_app == ANY;
     if m == Mode::Background && private_app.is_empty() {
         return Err("Background acts inside one app: pick it first".into());
     }
@@ -650,7 +751,12 @@ fn set_mode(
     {
         let mut s = state.settings.lock().unwrap();
         s.mode = mode;
-        s.private_app = private_app;
+        if m == Mode::Background {
+            s.any_app = any;
+        }
+        if !any {
+            s.private_app = private_app;
+        }
         s.private_only = private_only;
         if let Some(more) = more_apps {
             s.more_apps = more;
@@ -668,6 +774,17 @@ fn send_text(app: AppHandle, text: String) -> Result<(), String> {
     ask(&app, HERE, text)
 }
 
+/// Go on with the task that stopped. `text` asks for it when this session
+/// no longer knows it.
+#[tauri::command]
+fn go_on(app: AppHandle, state: State, text: String) -> Result<(), String> {
+    if state.session.lock().unwrap().is_none() {
+        return ask(&app, HERE, text);
+    }
+    step_aside(&app);
+    send(&state, Command::GoOn(text))
+}
+
 /// The panel's own window, among the pages that show the same chats.
 const HERE: &str = "pc";
 
@@ -683,7 +800,13 @@ fn peers(app: &AppHandle, from: &str, mut what: serde_json::Value) {
 fn ask(app: &AppHandle, from: &str, text: String) -> Result<(), String> {
     peers(app, from, serde_json::json!({ "kind": "asked", "text": text }));
     let state = app.state::<Shared>();
-    if state.session.lock().unwrap().is_none() {
+    let moved = {
+        let idle = !state.current.lock().unwrap().as_ref().is_some_and(|c| c.running);
+        let began = state.began_in.lock().unwrap().clone();
+        // "This page" is the one the user has in front now.
+        idle && began.is_some() && front_app().is_some_and(|now| Some(now) != began)
+    };
+    if moved || state.session.lock().unwrap().is_none() {
         open_session(app);
     }
     {
@@ -939,7 +1062,14 @@ fn confirm(app: AppHandle, id: String, approved: bool, always: Option<bool>) -> 
 
 fn answer(app: &AppHandle, from: &str, id: String, approved: bool, always: Option<bool>) -> Result<(), String> {
     peers(app, from, serde_json::json!({ "kind": "answered", "id": id }));
+    let _ = app.emit_to("bar", "answered", &id);
     let state = app.state::<Shared>();
+    if state.counting.lock().unwrap().remove(&id)
+        && driving(app)
+        && let Some(bar) = app.get_webview_window("bar")
+    {
+        let _ = bar.set_ignore_cursor_events(true);
+    }
     // Allowed: the task goes on, so the panel steps aside again first, before
     // the allowed command runs and the next screen is taken.
     if approved {
@@ -1231,7 +1361,7 @@ fn live_end(app: &AppHandle, error: Option<&str>) {
         // Not here: this may run on the microphone's own thread.
         std::thread::spawn(move || drop(mic));
     }
-    companion(app, None, "");
+    mood(app, "off", None);
     come_back(app);
     let _ = app.emit_to("main", "live", serde_json::json!({ "state": "off", "error": error }));
 }
@@ -1562,6 +1692,7 @@ fn main() {
             mirror_feed,
             usage_list,
             task_wrong,
+            go_on,
             list_models,
             set_chat,
             forget_chat,

@@ -21,7 +21,7 @@ fn letters(s: &str) -> String {
 
 /// The part of an id that names the program: a package's own name, or the
 /// file name of a path. English even when the display name is translated.
-fn program(id: &str) -> String {
+pub fn program(id: &str) -> String {
     let id = id.split('!').next().unwrap_or(id);
     let id = id.rsplit(['\\', '/']).next().unwrap_or(id);
     let id = id.split('_').next().unwrap_or(id);

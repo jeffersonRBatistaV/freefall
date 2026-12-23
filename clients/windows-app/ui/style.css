@@ -327,3 +327,8 @@ details > summary { cursor: pointer; }
 .usage.went :is(th, td):nth-child(2) { text-align: right; }
 button.wrong { justify-self: start; align-self: flex-start; }
 .goon { justify-self: start; align-self: flex-start; margin-top: 6px; }
+.tiny { position: relative; }
+#bar-ask { position: absolute; inset: 0; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 16px; border-radius: inherit; background: var(--caution-wash); }
+#bar-ask[hidden] { display: none; }
+#bar-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#bar-ask .go { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }

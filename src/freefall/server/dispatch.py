@@ -131,6 +131,9 @@ def _reported_name(name: str) -> str:
     return _unside(normalize_key(k) or k)
 
 
+OFF = " (confirmations off)"  # how the gate marks what it let run without asking
+
+
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
@@ -200,13 +203,28 @@ class WireGate(SafetyGate):
 
     def ordered_verdict(self, cmd, v):
         v = super().ordered_verdict(cmd, v)
-        if v.action == "confirm" and not self.confirmations and self.users_task() and permits.needless(cmd, v):
-            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
+        if self.confirmations or not self.users_task():
+            return v
+        if v.action == "confirm" and permits.needless(cmd, v):
+            v = Verdict("allow", v.reason + OFF, v.risk, v.decision_ms, v.backend)
+        if v.action == "allow" and v.reason.endswith(OFF) and self.last_look(cmd, v.reason.removesuffix(OFF)):
+            return Verdict("confirm", v.reason.removesuffix(OFF), v.risk, v.decision_ms, v.backend)
         return v
+
+    def last_look(self, cmd, why):
+        """"wait", "soon" or "" (permits.last_look), for the user's own tasks
+        with confirmations off. A client that cannot count down is not asked
+        about a send, as before."""
+        if self.confirmations or not self.users_task():
+            return ""
+        el = command_element(cmd)
+        how = permits.last_look(cmd, why, element_name(el) if el else "")
+        return "" if how == "soon" and "confirm.auto" not in self.s.capabilities else how
 
     async def ask(self, cmd, verdict):
         s = self.s
-        rule = self.always_rule(cmd, verdict)
+        soon = not verdict.force and self.last_look(cmd, verdict.reason) == "soon"
+        rule = None if soon else self.always_rule(cmd, verdict)
         if rule and s.learned.allowed(rule):
             return True
         # A yes covers the next steps of its kind until this task ends.
@@ -238,6 +256,7 @@ class WireGate(SafetyGate):
             countdown_s=s.ask_s,
             **({"always": {"name": rule["name"], "app": rule["app"]}} if rule else {}),
             **({"rest": True} if kind in permits.LASTS else {}),
+            **({"auto": True} if soon else {}),
         )
         self.unanswered = approved is None
         if approved is True and kind in permits.LASTS:
@@ -424,7 +443,7 @@ class WireSink(Executor):
         observed = reply.get("observed")
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") in OPEN_KINDS:
             result.opened_kind = observed["open"]
-        if cmd.verb == "open" and isinstance(observed, dict) and observed.get("target_app") in s.apps:
+        if cmd.verb == "open" and isinstance(observed, dict) and s.may_use(observed.get("target_app")):
             # The client captures and acts on this app now, only on it.
             s.target_app = result.switched_app = observed["target_app"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
@@ -600,7 +619,7 @@ class SessionBrain(Brain):
     def usable_apps(self):
         """(the app it is in, the others `open` may move it to)."""
         s = self.executor.s
-        return (s.target_app, [a for a in s.apps if a != s.target_app]) if s.apps else None
+        return (s.target_app, [a for a in s.apps if a != s.target_app]) if s.apps else None  # "*": any other
 
     def clicks_keep_app(self):
         """Keys go to the target's process whatever a click hits: Background

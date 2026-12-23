@@ -474,8 +474,14 @@ def build_context(
             lines.extend(f"- {line}" for line in app_lines)
     if apps:
         here, others = apps
+        running = [a for a in others if a != "*"]
         lines.append(
-            f"You are in {here} and see only its windows. This task may also use: {', '.join(others)}. To move there "
+            f"You are in {here} and see only its windows. Pick the app the task needs yourself, never ask which one: "
+            'write open "Name" for any app on this computer and end the turn'
+            + (f" (also running: {', '.join(running)})" if running else "")
+            + '. A web page: open "https://...". Notes go with you, the clipboard may not.'
+            if "*" in others
+            else f"You are in {here} and see only its windows. This task may also use: {', '.join(others)}. To move there "
             f"write open {quote(others[0])} (these exact names) and end the turn; notes go with you, the clipboard "
             "may not. No other app can be used."
         )

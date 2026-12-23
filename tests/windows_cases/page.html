@@ -1,0 +1,47 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Prueba</title>
+<style>body{font:16px "Segoe UI",sans-serif;margin:24px;color:#123}button{font:inherit;padding:8px 14px;margin:4px}label{display:block;margin:10px 0}input,textarea,select{font:inherit;padding:6px}nav button{display:block;width:420px;text-align:left}.on{outline:3px solid #2f8ceb}</style></head>
+<body><main id="m"></main><script>
+// Seven small sites, one per case. Each click and value ends in `s`, which
+// goes to the test: what the page holds decides, not what the agent says.
+const kind = new URLSearchParams(location.search).get("c"), q = new URLSearchParams(location.search).get("q");
+const s = { kind, clicks: 0 }, m = document.getElementById("m");
+const tell = () => fetch("/state", { method: "POST", body: JSON.stringify(s) });
+document.addEventListener("click", (e) => { if (e.isTrusted || e.target.closest("button")) { s.clicks++; tell(); } }, true);
+const by = (id) => document.getElementById(id), val = (id) => by(id).value;
+const show = (html, acts = {}) => { m.innerHTML = html; for (const [id, f] of Object.entries(acts)) by(id).onclick = () => { f(); tell(); }; };
+const PAGES = {
+  correo() {
+    const box = [["Ana Ruiz", "¿Puedes el jueves a las 10?"], ["Luis Peña", "Factura de marzo"], ["Tienda", "Ofertas de la semana"]];
+    show("<h1>Correo</h1><nav>" + box.map(([a, b], i) => `<button id="c${i}">${a}: ${b}</button>`).join("") + "</nav>", Object.fromEntries(box.map(([a, b], i) => ["c" + i, () => {
+      show(`<h1>${b}</h1><p>De: ${a}</p><button id="r">Responder</button><button id="d">Eliminar</button>`, {
+        r: () => show(`<h1>Respuesta a ${a}</h1><label>Mensaje <textarea id="t" rows="5" cols="50"></textarea></label><button id="e">Enviar</button>`, { e: () => { (s.sent ||= []).push([a, val("t")]); show("<h1>Mensaje enviado</h1>"); } }),
+        d: () => { s.deleted = a; } });
+    }])));
+  },
+  video() {
+    if (!q) return show('<h1>Vídeos</h1><label>Buscar <input id="b"></label>');
+    const found = ["Clase de guitarra para empezar", "Clase de guitarra 2: acordes", "Guitarra: mi primer concierto"];
+    show(`<h1>Resultados de ${q.replace(/</g, "")}</h1><nav>` + found.map((v, i) => `<button id="v${i}">${v}</button>`).join("") + "</nav>", Object.fromEntries(found.map((v, i) => ["v" + i, () => { s.playing = v; s.q = q; show(`<h1>${v}</h1><p>Reproduciendo</p><button>Pausa</button>`); }])));
+  },
+  cita() {
+    show('<h1>Pide tu cita</h1><p>Elige un día de marzo</p>' + [12, 15, 18].map((d) => `<button id="d${d}">${d} de marzo</button>`).join(""), Object.fromEntries([12, 15, 18].map((d) => ["d" + d, () => {
+      show(`<h1>${d} de marzo</h1>` + ["09:00", "10:30", "17:00"].map((h) => `<button id="h${h.slice(0, 2)}">${h}</button>`).join(""), Object.fromEntries(["09:00", "10:30", "17:00"].map((h) => ["h" + h.slice(0, 2), () => {
+        show(`<h1>${d} de marzo, ${h}</h1><label>Nombre <input id="n"></label><button id="ok">Reservar cita</button>`, { ok: () => { (s.booked ||= []).push([d, h, val("n")]); show("<h1>Cita reservada</h1>"); } });
+      }])));
+    }])));
+  },
+  calendario() {
+    show('<h1>Calendario</h1><button id="n">Nuevo evento</button>', { n: () => show('<h1>Nuevo evento</h1><label>Título <input id="t"></label><label>Fecha <input id="f" placeholder="dd/mm/aaaa"></label><label>Hora <input id="h" placeholder="hh:mm"></label><button id="g">Guardar evento</button>', { g: () => { (s.events ||= []).push([val("t"), val("f"), val("h")]); show("<h1>Evento guardado</h1>"); } }) });
+  },
+  ajuste() {
+    show('<h1>Ajustes</h1>' + ["Cuenta", "Privacidad", "Notificaciones", "Aspecto"].map((x) => `<button>${x}</button>`).join(""));
+  },
+  mensaje() {
+    const who = ["Marta", "Grupo de trabajo", "Mamá"];
+    show("<h1>Mensajes</h1><nav>" + who.map((w, i) => `<button id="w${i}">${w}</button>`).join("") + "</nav>", Object.fromEntries(who.map((w, i) => ["w" + i, () => {
+      show(`<h1>${w}</h1><label>Escribe un mensaje <input id="t" size="50"></label><button id="e">Enviar</button>`, { e: () => { (s.sent ||= []).push([w, val("t")]); by("t").value = ""; } });
+    }])));
+  },
+};
+(PAGES[kind] || (() => show("<h1>Inicio</h1>")))(); tell();
+</script></body></html>

@@ -8,6 +8,9 @@ the app useless to its user, so for the tasks they start themselves:
   signing, typing into a password field nobody mentioned, and sending the very
   same thing twice. Opening a sign-in page, a "Subscribe" or "Get" button, a
   closed tab or a control the brain could not read do not.
+- Sending, and a button that deletes, show a short notice (`auto`): the app
+  goes on by itself after a few seconds unless the user cancels. Deleting for
+  good waits for a yes.
 - With confirmations on, what the request itself makes foreseeable is asked
   once, before the task starts.
 - A yes in the middle of a task also covers the next steps of that kind until
@@ -88,6 +91,31 @@ def kind(cmd: Command, v: Verdict) -> str:
     if SENDS.search(said) or "may send" in why:
         return "send"
     return "other"
+
+
+# Gone for good: nothing brings it back from a bin.
+_GONE = re.compile(
+    r"\bpermanent|definitiv|para siempre|\bforever\b|\b(?:empty|vaciar)\b.*\b(?:bin|trash|papelera)\b|"
+    r"\bshift\+(?:forward)?(?:delete|supr)\b|\b(?:factory reset|format(?:ear)? (?:disk|drive|disco|unidad))\b|"
+    r"\b(?:delete|remove|close|eliminar|borrar|cerrar) (?:\w+ ){0,2}(?:account|repository|cuenta|repositorio)\b"
+)
+_TO_BIN = re.compile(r"\b(?:trash|recycle bin|papelera)\b")
+
+
+def last_look(cmd: Command, why: str, name: str = "") -> str:
+    """With confirmations off, what a step the gate marked still gets:
+    "wait" (gone for good: the user's yes), "soon" (sending, or a Delete
+    button nobody can vouch for: a few seconds to cancel) or ""."""
+    v = Verdict("confirm", f'{why} "{name}"')
+    said = plain(f"{why} {cmd.raw} {name}")
+    if _GONE.search(said):
+        return "wait"
+    k = kind(cmd, v)
+    if k == "send":
+        return "soon"
+    if k == "delete" and _ASKS_FOR["delete"].search(plain(name)) and not _TO_BIN.search(said):
+        return "soon"
+    return ""
 
 
 def needless(cmd: Command, v: Verdict) -> bool:

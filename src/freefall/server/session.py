@@ -271,6 +271,9 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 MAX_TALK_S = 120
 
 
+HALTED_LINES = 40  # what a task taken up again is told it already did
+
+
 class Session:
     def __init__(self, cfg, ws=None, task_ids=None):
         self.ws = ws
@@ -387,6 +390,7 @@ class Session:
         # the user's Memory: kept only while memory is on (memory.set with
         # text), dropped when it is cleared, when the mode changes and after
         # HISTORY_TTL_S. In this session only; never in run logs.
+        self.halted = None  # (task id, its brain): the task that stopped before it was done
         self._history = []  # (brain clock, mode, request, result, from_user)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
         self.planning = None  # the Brain of the running task, for draw.event feedback
@@ -467,6 +471,13 @@ class Session:
         future = self.pending.get(key)
         if future and not future.done():
             future.set_result(value)
+
+    def may_use(self, app) -> bool:
+        """An app the client says it moved to: one the user listed, or any
+        when they let the task pick ("*")."""
+        if app in self.apps:
+            return True
+        return "*" in self.apps and isinstance(app, str) and bool(app.strip()) and len(app) <= 256 and app.isprintable()
 
     def validate_mode(self, mode):
         if mode not in MODES or mode not in self.modes:
@@ -1363,6 +1374,19 @@ class Session:
                     if hint:
                         b.hints.append(hint)
                         b.private_hints.append(hint)  # like the memory: never in the run log
+        if key and self.halted and self.halted[0] == key and routine is None:
+            # The user took over or stopped it: go on, never start over.
+            earlier = self.halted[1]
+            b.carry_sends(earlier)
+            ran = b.ran_before = [*getattr(earlier, "ran_before", ()), *earlier.confirmed][-HALTED_LINES:]
+            if ran:
+                hint = (
+                    "This same task was stopped halfway and the user now wants it finished. These lines already ran, "
+                    "oldest first; the user may have changed things since. Look at the screen, go on from where it "
+                    "stands and do not repeat what is done:\n" + "\n".join(ran)
+                )
+                b.hints.append(hint)
+                b.private_hints.append(hint)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -1478,6 +1502,7 @@ class Session:
 
     async def plan(self, b, t, routine=None):
         candidate = None
+        self.halted = (t.id, b)
         try:
             await self.publish_tasks()
             await self.ask_ahead(t)
@@ -1531,6 +1556,7 @@ class Session:
             if result.status == "done" and not b.cfg.guide and told not in (None, "done", *b.said):
                 await self.emit("computer.label.updated", label="Summary", detail=told[:2000])
             if result.status in ("done", "asked"):
+                self.halted = None
                 self.tasks.note(result.summary or result.status, t.id)
                 if result.status == "asked":
                     self.asked.add(t.id)

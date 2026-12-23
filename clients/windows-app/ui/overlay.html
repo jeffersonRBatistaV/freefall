@@ -8,34 +8,50 @@
        companion paints. It moves when the agent is about to act. */
     :root { --mark: #0b58bf; --on-mark: #fff; --board: #0f2333; }
     html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+    /* The companion: a second pointer in the app's blue. Its tip sits on the
+       point; colour and movement say what it is doing. */
     #c {
-      position: absolute;
-      left: 0;
-      top: 0;
-      display: flex;
-      align-items: flex-start;
-      gap: 6px;
-      opacity: 0;
+      --mark: #2f8ceb;
+      position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none; will-change: transform;
       transform: translate(-100px, -100px);
-      transition: transform .35s cubic-bezier(.2, .8, .2, 1), opacity .2s;
-      pointer-events: none;
-      will-change: transform;
+      transition: transform .42s cubic-bezier(.3, .7, .1, 1), opacity .25s;
     }
     #c.on { opacity: 1; }
-    /* The tip of the arrow sits on the point. */
-    #c svg { width: 34px; height: 34px; margin: -2px 0 0 -17px; filter: drop-shadow(0 2px 4px rgba(20, 33, 61, .45)); }
+    #c svg { position: absolute; left: -5px; top: -4px; width: 34px; height: 38px; overflow: visible; transform-origin: 5px 4px; transition: transform .3s; filter: drop-shadow(0 2px 5px rgba(8, 20, 32, .5)); }
+    #c path { fill: var(--mark); stroke: #fff; stroke-width: 2.4; stroke-linejoin: round; transition: fill .25s; }
+    /* Around the tip: rings while it listens, one that opens where it presses. */
+    #c i { position: absolute; left: -22px; top: -22px; width: 44px; height: 44px; box-sizing: border-box; border: 3px solid var(--mark); border-radius: 50%; opacity: 0; }
     #line {
-      margin-top: 20px;
-      max-width: 320px;
-      padding: 3px 8px;
-      border-radius: 6px;
-      background: var(--mark);
-      color: var(--on-mark);
+      position: absolute; left: 30px; top: 26px; display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: max-content; max-width: 320px;
+      padding: 5px 11px; border-radius: 5px 13px 13px 13px; background: var(--board); color: #fff; box-shadow: 0 3px 12px rgba(8, 20, 32, .4);
       font: 600 13px/1.4 "Segoe UI Variable Text", "Segoe UI", sans-serif;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
     }
+    #line:has(#what:empty) { display: none; }
+    #line::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--mark); }
+    #what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #time { flex: none; color: #9bb1c0; font-weight: 400; font-variant-numeric: tabular-nums; }
+    #time:empty { display: none; }
+    #c.left #line { left: auto; right: 8px; border-radius: 13px 5px 13px 13px; }
+    #c.up #line { top: auto; bottom: 14px; }
+    #c.idle svg { transform: scale(.7); opacity: .55; }
+    #c.idle #line { display: none; }
+    #c.listen i { animation: ring 1.5s ease-out infinite; }
+    #c.listen i + i { animation-delay: .75s; }
+    #c.think svg { animation: sway 1.8s ease-in-out infinite; }
+    #c.think #line::before { animation: breathe 1.1s ease-in-out infinite; }
+    #c.work i:first-of-type { animation: ring .5s ease-out .38s 1; }
+    #c.work svg { animation: press .26s ease-in-out .32s 1; }
+    #c.pause { --mark: #e0a100; }
+    #c.pause #line::before { width: 3px; height: 11px; border: solid var(--mark); border-width: 0 3px; border-radius: 0; background: none; }
+    #c.error { --mark: #e5484d; }
+    #c.error svg { animation: shake .4s ease-in-out 1; }
+    #c.done { --mark: #2ba36c; }
+    #c.done #line::before { width: 11px; height: 6px; margin: -3px 1px 0 0; border: solid var(--mark); border-width: 0 0 3px 3px; border-radius: 1px; background: none; transform: rotate(-45deg); }
+    @keyframes ring { from { opacity: .9; transform: scale(.25); } to { opacity: 0; transform: scale(1.25); } }
+    @keyframes sway { 50% { transform: rotate(-14deg); } }
+    @keyframes breathe { 50% { opacity: .25; } }
+    @keyframes press { 50% { transform: scale(.82); } }
+    @keyframes shake { 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
     /* Drawings: one group per line, over everything, never clickable. */
     #ink { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; pointer-events: none; }
     #ink g { opacity: 1; transition: opacity .4s; }
@@ -62,6 +78,7 @@
     #heard.on { opacity: 1; }
     @media (prefers-reduced-motion: reduce) {
       #c { transition: opacity .2s; }
+      #c svg, #c i, #line::before { animation: none !important; }
       #ink .draw { animation: none; stroke-dashoffset: 0; }
     }
   </style>
@@ -69,8 +86,9 @@
 <body>
   <svg id="ink" aria-hidden="true"></svg>
   <div id="c" aria-hidden="true">
-    <svg viewBox="0 0 256 256"><path d="M128 20 L196 150 L144 140 L128 236 L112 140 L60 150 Z" style="fill: var(--mark)" stroke="#fff" stroke-width="14" stroke-linejoin="round" transform="rotate(-30 128 20)"/></svg>
-    <div id="line"></div>
+    <i></i><i></i>
+    <svg viewBox="0 0 34 38"><path d="M5 4 L5 30.500 L12.200 24.300 L16.800 34.200 L21.800 31.900 L17.300 22.200 L26.800 21.400 Z"/></svg>
+    <div id="line"><span id="what"></span><span id="time"></span></div>
   </div>
   <div id="heard" aria-hidden="true"></div>
   <script src="i18n.js"></script>

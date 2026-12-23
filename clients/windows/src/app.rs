@@ -217,7 +217,7 @@ fn session_thread(spec: SessionSpec, rx: mpsc::Receiver<AgentCommand>, mut emit:
     use freefall_client_core::agent::{self, Setup};
     use freefall_client_core::consent;
     use freefall_client_core::privacy::CaptureScope;
-    use freefall_client_core::session::ClientConfig;
+    use freefall_client_core::session::{ANY_APP, ClientConfig};
 
     use crate::win;
 
@@ -229,6 +229,14 @@ fn session_thread(spec: SessionSpec, rx: mpsc::Receiver<AgentCommand>, mut emit:
             return Err("Drive is off: allow it in Settings first".into());
         }
         win::init()?;
+        let mut spec = SessionSpec { ..spec };
+        if spec.private.as_deref() == Some(ANY_APP) {
+            let start = win::start_app()?;
+            spec.more_apps = std::iter::once(ANY_APP.to_string())
+                .chain(win::visible_apps().into_iter().map(|(n, _)| n).filter(|n| *n != start).take(5))
+                .collect();
+            spec.private = Some(start);
+        }
         let target = spec.private.as_deref().map(win::find_target).transpose()?;
         let backends = win::backends(target, spec.mode == Mode::Background)?;
         let monitor = win::monitor::Monitor::start()?;

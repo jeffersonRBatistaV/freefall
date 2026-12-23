@@ -1,21 +1,40 @@
 "use strict";
 const c = document.getElementById("c");
-const line = document.getElementById("line");
-let hideTimer;
-window.__TAURI__.event.listen("companion", (ev) => {
-  const p = ev.payload;
+const what = document.getElementById("what");
+const time = document.getElementById("time");
+const MOODS = ["idle", "listen", "think", "work", "pause", "error", "done"];
+let hideTimer, clock;
+
+function look(mood, words) {
+  // Taken off and put back, so the same move plays again.
+  c.classList.remove(...MOODS);
+  void c.offsetWidth;
+  c.classList.add(mood, "on");
+  what.textContent = words || "";
   clearTimeout(hideTimer);
-  if (!p.visible) {
-    c.classList.remove("on");
-    return;
-  }
-  // The panel's language, kept by its page.
-  LANG = localStorage.getItem("lang") || "en";
-  line.textContent = inWords(p.line);
-  c.style.transform = `translate(${p.x}px, ${p.y}px)`;
-  c.classList.add("on");
-  // Nothing new for a while: fade out rather than linger over the app.
-  hideTimer = setTimeout(() => c.classList.remove("on"), 6000);
+  clearInterval(clock);
+  time.textContent = "";
+  if (mood === "think" || mood === "work") {
+    const tick = () => {
+      const s = Math.max(0, Math.floor((Date.now() - Number(localStorage.getItem("since"))) / 1000));
+      time.textContent = s < 36000 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "";
+    };
+    tick();
+    clock = setInterval(tick, 1000);
+  } else if (mood === "done" || mood === "error") hideTimer = setTimeout(() => look("idle"), 3000);
+  else if (mood === "idle") hideTimer = setTimeout(() => c.classList.remove("on"), 2500);
+}
+function place(x, y) {
+  c.style.transform = `translate(${x}px, ${y}px)`;
+  c.classList.toggle("left", x > innerWidth - 370);
+  c.classList.toggle("up", y > innerHeight - 90);
+}
+// {state, x, y, text, line}: `x` only when it moves.
+window.__TAURI__.event.listen("companion", ({ payload: p }) => {
+  LANG = localStorage.getItem("lang") || "en"; // the panel's language, kept by its page
+  if (p.state === "off") { clearTimeout(hideTimer); clearInterval(clock); c.classList.remove("on"); return; }
+  if (p.x != null) place(p.x, p.y);
+  look(p.state, p.line ? inWords(p.line) : p.text ? p.text.slice(0, 80) : t(`mood_${p.state}`));
 });
 
 // The newest words, when they are too many for the caption.

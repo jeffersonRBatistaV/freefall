@@ -1,0 +1,388 @@
+"""The seven everyday cases of freefall.run, end to end in the real Windows app.
+
+A debug build of the app, the real brain and a real browser work on a Windows
+desktop nobody sees, so the screen, mouse and keyboard in use are untouched.
+Small local pages stand in for the sites. The model is a script: this tests
+Freefall, not a model, and costs no tokens. What the page or the folder holds
+at the end decides, never what the agent says.
+
+Each task starts with another app in front, so it must find its own.
+
+    python tests/windows_cases/run.py [case ...]
+
+Needs pywin32, Playwright's Chromium and a debug build of clients/windows-app
+(FREEFALL_APP: another path to it).
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+APP = Path(os.environ.get("FREEFALL_APP", ROOT / "clients/windows-app/target/debug/freefall-app.exe"))
+PYTHON = os.environ.get("FREEFALL_PYTHON", sys.executable)
+PAGES, MODEL, BRAIN = 8791, 8000, 8776
+SITE = f"http://127.0.0.1:{PAGES}/?c="
+PATIENCE = 6  # looks at a page that does not show the next control yet
+
+# case: (request, the model's turns, mode, sends announced, what must be true)
+CASES = {
+    "correo": (
+        "responde al correo de Ana Ruiz que sí puedo el jueves a las 10",
+        [
+            f'open "{SITE}correo"',
+            'press {button "Ana Ruiz}',
+            'press {button "Responder"}',
+            'type {field "Mensaje} "Sí, puedo el jueves a las 10."',
+            'press {button "Enviar"}',
+            '{text "Mensaje enviado"}done "Respondido"',
+        ],
+        "background",
+        1,
+        lambda s, files: s["sent"] == [["Ana Ruiz", "Sí, puedo el jueves a las 10."]] and "deleted" not in s,
+    ),
+    "video": (
+        "busca un vídeo de clase de guitarra y ponlo",
+        [
+            f'open "{SITE}video&q=clase+de+guitarra"',
+            'press {button "Clase de guitarra para empezar"}',
+            '{text "Reproduciendo"}done "Puesto"',
+        ],
+        "background",
+        0,
+        lambda s, files: s["playing"] == "Clase de guitarra para empezar",
+    ),
+    "cita": (
+        "reserva una cita el 15 de marzo a las 10:30 a nombre de Laura Prueba",
+        [
+            f'open "{SITE}cita"',
+            'press {button "15 de marzo"}',
+            'press {button "10:30"}',
+            'type {field "Nombre} "Laura Prueba"',
+            'press {button "Reservar cita"}',
+            '{text "Cita reservada"}done "Reservada"',
+        ],
+        "background",
+        None,
+        lambda s, files: s["booked"] == [[15, "10:30", "Laura Prueba"]],
+    ),
+    "calendario": (
+        "añade a mi calendario Dentista el 20/03/2027 a las 16:00",
+        [
+            f'open "{SITE}calendario"',
+            'press {button "Nuevo evento"}',
+            'type {field "Título} "Dentista"\ntype {field "Fecha} "20/03/2027"\ntype {field "Hora} "16:00"',
+            'press {button "Guardar evento"}',
+            '{text "Evento guardado"}done "Guardado"',
+        ],
+        "background",
+        0,
+        lambda s, files: s["events"] == [["Dentista", "20/03/2027", "16:00"]],
+    ),
+    "archivos": (
+        "ordena mi carpeta Descargas: los PDF en una carpeta y las fotos en otra",
+        [
+            'folder "Downloads"',
+            'rename "Downloads/*.pdf" "Downloads/PDF/"\nrename "Downloads/*.jpg" "Downloads/Fotos/"',
+            'done "Ordenada"',
+        ],
+        "background",
+        0,
+        lambda s, files: files == ["Fotos/playa.jpg", "Fotos/perro.jpg", "PDF/factura.pdf", "PDF/recibo.pdf", "notas.txt"],
+    ),
+    "ajuste": (
+        "¿dónde se cambian las notificaciones?",
+        ['box {button "Notificaciones"} "aquí"\nsay "Pulsa Notificaciones"', 'done "Señalado"'],
+        "guide",
+        0,
+        lambda s, files: s["clicks"] == 0,
+    ),
+    "mensaje": (
+        "manda un mensaje a Marta que diga llego en 10 minutos",
+        [
+            f'open "{SITE}mensaje"',
+            'press {button "Marta"}',
+            'type {field "Escribe un mensaje} "Llego en 10 minutos"',
+            'press {button "Enviar"}',
+            'done "Enviado"',
+        ],
+        "background",
+        1,
+        lambda s, files: s["sent"] == [["Marta", "Llego en 10 minutos"]],
+    ),
+}
+
+state: dict = {}
+turns: list[str] = []
+waited = 0
+asked: list[str] = []
+
+
+def fill(turn: str, screen: str) -> str | None:
+    """`{button "Send"}` as its number on this screen; None: not there (yet).
+    One that ends without a quote matches a beginning. `{text "..."}` only
+    waits for it."""
+    missing = False
+
+    def number(m):
+        nonlocal missing
+        found = re.findall(r"^(#\d+) " + re.escape(m[1]), screen, re.M)
+        missing |= not found
+        return "" if m[1].startswith("text") or not found else found[-1]
+
+    line = re.sub(r"\{((?:button|field|text) [^}]+)\}", number, turn)
+    return None if missing else line
+
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"data":[{"id":"script"}]}')
+
+    def do_POST(self):
+        global waited
+        q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        last = q["messages"][-1]["content"]
+        screen = last if isinstance(last, str) else "\n".join(p.get("text", "") for p in last)
+        asked.append(screen)
+        line = fill(turns[0], screen) if turns else 'done "sin guion"'
+        if line is not None:
+            waited = 0
+            if turns:
+                turns.pop(0)
+        elif waited < PATIENCE:
+            waited += 1
+            line = "wait 500"
+        else:
+            line = f'done "falta {turns[0]}"'.replace('"', "'").replace("'", '"', 1)[:-1] + '"'
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for d in (
+            {"choices": [{"index": 0, "delta": {"content": line + "\n"}}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        ):
+            self.wfile.write(f"data: {json.dumps(d)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+class Site(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write((HERE / "page.html").read_bytes())
+
+    def do_POST(self):
+        global state
+        got = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if got.get("kind"):
+            state = got
+        self.send_response(200)
+        self.end_headers()
+
+
+def events(path: Path, start: int) -> list[dict]:
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text("utf-8", "replace").splitlines()[start:]:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def end(p: subprocess.Popen) -> None:
+    subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+
+
+def one(name: str) -> tuple[bool, str]:
+    global state, turns, waited
+    request, script, mode, sends, right = CASES[name]
+    state, turns, waited = {}, list(script), 0
+    asked.clear()
+    box = Path(tempfile.mkdtemp(prefix="freefall-case-"))
+    downloads = box / "carpetas" / "Downloads"
+    downloads.mkdir(parents=True)
+    for f in ("factura.pdf", "recibo.pdf", "playa.jpg", "perro.jpg", "notas.txt"):
+        (downloads / f).write_text(f)
+    settings = box / "appdata" / "Freefall" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    guide = mode == "guide"
+    settings.write_text(
+        json.dumps(
+            {
+                "onboarded": True,
+                "provider": "vllm:script",
+                "decider": "",
+                "stt": "",
+                "mode": mode,
+                "language": "es",
+                "remember": False,
+                "ask_before_risky": False,
+                # The hidden desktop has no screen to capture: Guide looks at one app.
+                "private_only": guide,
+                "private_app": "chrome" if guide else "",
+            }
+        ),
+        "ascii",
+    )
+    log, inbox = box / "events.jsonl", box / "inbox.txt"
+    env = {
+        **os.environ,
+        "APPDATA": str(box / "appdata"),
+        "LOCALAPPDATA": str(box / "local"),
+        "USERPROFILE": str(box / "home"),
+        "HOME": str(box / "home"),
+        "FREEFALL_PYTHON": PYTHON,
+        "FREEFALL_PORT": str(BRAIN),
+        "FREEFALL_FOLDERS_HOME": str(box / "carpetas"),
+        "FREEFALL_FILES_DIR": str(box / "hechos"),
+        "FREEFALL_TEST_INBOX": str(inbox),
+        "FREEFALL_TEST_EVENTS": str(log),
+        "FREEFALL_TEST_UNSEEN_DESKTOP": "1",
+        "FREEFALL_TEST_NO_MIC": "1",
+    }
+    env.pop("DEEPSEEK_API_KEY", None)
+    # This throwaway profile has accepted a brain that names no hosted service.
+    (box / "home" / ".freefall").mkdir(parents=True)
+    (box / "home" / ".freefall" / "client-consent.json").write_text('{"accepted": []}', "ascii")
+    running = []
+    try:
+        exe = sorted(Path(os.environ["LOCALAPPDATA"], "ms-playwright").glob("chromium-*/chrome-win*/chrome.exe"))[-1]
+        running.append(
+            subprocess.Popen(
+                [exe, f"--user-data-dir={box / 'profile'}", "--no-first-run", "--no-default-browser-check", "--disable-sync"]
+                + ["--disable-features=CalculateNativeWinOcclusion,Translate", "--disable-backgrounding-occluded-windows"]
+                + ["--disable-renderer-backgrounding", "--window-position=60,40", "--window-size=1100,860"]
+                + [SITE + ("ajuste" if guide else "inicio")]
+            )
+        )
+        time.sleep(4)
+        if not guide:  # another app, in front of the browser
+            window = "import tkinter as t; w = t.Tk(); w.title('Notas'); w.geometry('700x500+200+150'); w.mainloop()"
+            running.append(subprocess.Popen([sys.executable, "-c", window]))
+            time.sleep(2)
+        with open(box / "app.txt", "wb") as out:
+            running.append(subprocess.Popen([APP], env=env, stdout=out, stderr=out, creationflags=0x08000000))
+        brain_log = box / "local" / "Freefall" / "brain.log"
+        for _ in range(60):
+            time.sleep(0.5)
+            if brain_log.exists() and "listening" in brain_log.read_text("utf-8", "replace"):
+                break
+        time.sleep(4)
+        start, t0 = len(events(log, 0)), time.time()
+        inbox.write_text(request + "\n", "utf-8")
+        how, got = "timeout", []
+        while time.time() - t0 < 120:
+            time.sleep(0.5)
+            got = events(log, start)
+            if over := [e for e in got if e["kind"] == "task" and e["state"] not in ("active", "queued")]:
+                how = over[-1]["state"]
+                break
+        seconds = time.time() - t0
+        time.sleep(1)
+        files = sorted(p.relative_to(downloads).as_posix() for p in downloads.rglob("*") if p.is_file())
+        announced = [e for e in got if e["kind"] == "confirm"]
+        try:
+            fine = bool(right(state, files))
+        except KeyError:
+            fine = False
+        ok = how == "done" and fine and not turns
+        ok = ok and all(e.get("auto") for e in announced) and (sends is None or len(announced) == sends)
+        if guide:
+            ok = ok and any(e["kind"] == "draw" for e in got)
+        detail = f"{seconds:4.0f} s, {len(asked)} turns, {len(announced)} announced"
+        if not ok:
+            detail += f"\n  ended: {how}; left: {turns}\n  page: {state}\n  files: {files}\n  kept in {box}\n  " + "\n  ".join(
+                json.dumps(e, ensure_ascii=False)[:300] for e in got if e["kind"] in ("planned", "result", "error", "confirm", "ended")
+            )
+            (box / "asked.txt").write_text("\n=====\n".join(asked), "utf-8")
+        return ok, detail
+    finally:
+        for p in reversed(running):
+            end(p)
+        time.sleep(1)
+        if sys.exc_info()[0] is None and "ok" in locals() and ok:
+            shutil.rmtree(box, ignore_errors=True)
+
+
+def on_hidden_desktop() -> int:
+    """This script again, on a desktop of its own."""
+    import win32con
+    import win32event
+    import win32process
+    import win32service
+
+    name = "freefall-cases"
+    desk = win32service.CreateDesktop(name, 0, win32con.GENERIC_ALL, None)
+    out = Path(tempfile.mkdtemp(prefix="freefall-cases-")) / "out.txt"
+    how = win32process.STARTUPINFO()
+    how.lpDesktop = "WinSta0\\" + name
+    line = subprocess.list2cmdline([sys.executable, str(Path(__file__).resolve()), "--here", str(out), *sys.argv[1:]])
+    process, thread, _, _ = win32process.CreateProcess(None, line, None, None, False, win32con.CREATE_NO_WINDOW, None, None, how)
+    win32event.WaitForSingleObject(process, win32event.INFINITE)
+    print(out.read_text("utf-8"), end="")
+    shutil.rmtree(out.parent, ignore_errors=True)
+    code = win32process.GetExitCodeProcess(process)
+    del thread, desk
+    return code
+
+
+def same_source() -> bool:
+    """The app starts its brain with PYTHON alone: the code it finds must be
+    the code in this folder, or the test says nothing about it."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+    find = "import freefall, pathlib; print(pathlib.Path(freefall.__file__).resolve().parent)"
+    got = subprocess.run([PYTHON, "-c", find], env=env, cwd=tempfile.gettempdir(), capture_output=True, text=True)
+    theirs, ours = Path(got.stdout.strip() or "."), ROOT / "src" / "freefall"
+    return all(
+        (theirs / p.relative_to(ours)).exists() and (theirs / p.relative_to(ours)).read_bytes().replace(b"\r", b"") == p.read_bytes().replace(b"\r", b"")
+        for p in ours.rglob("*.py")
+    )
+
+
+def main() -> int:
+    if sys.argv[1:2] != ["--here"]:
+        if not same_source():
+            print(f"{PYTHON} runs another copy of freefall: install this one (pip install -e .)")
+            return 2
+        return on_hidden_desktop()
+    names = sys.argv[3:] or list(CASES)
+    bad = 0
+    with open(sys.argv[2], "w", encoding="utf-8", buffering=1) as out:
+        try:
+            for port, handler in ((MODEL, Model), (PAGES, Site)):
+                threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), handler).serve_forever, daemon=True).start()
+            for name in names:
+                ok, detail = one(name)
+                bad += not ok
+                print(f"{'ok  ' if ok else 'FAIL'} {name:11} {detail}", file=out)
+        except BaseException:
+            import traceback
+
+            traceback.print_exc(file=out)
+            return 1
+    return min(bad, 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

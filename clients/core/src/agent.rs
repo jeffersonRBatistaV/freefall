@@ -15,6 +15,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::backend::Backends;
 use crate::consent;
@@ -31,6 +32,8 @@ pub enum Command {
     Consent(bool),
     /// A typed request.
     Text(String),
+    /// Go on with the task that stopped; with none here, ask for the text.
+    GoOn(String),
     /// Push to talk: PCM16, 24 kHz, mono, little endian.
     Audio(Vec<u8>),
     /// Push to talk released, with the pointer in global pixels.
@@ -105,6 +108,9 @@ pub enum Event {
         ahead: Vec<String>,
         /// A yes covers the next steps of this kind until the task ends.
         rest: bool,
+        /// The app says yes by itself after a few seconds in sight, unless
+        /// the user cancels.
+        auto: bool,
     },
     /// Live mode came on (the microphone may open now), or is off; `error`
     /// says why when nobody turned it off.
@@ -315,7 +321,7 @@ fn plain_question(q: &str) -> String {
 fn command_name(c: &Command) -> &'static str {
     match c {
         Command::Consent(_) => "consent",
-        Command::Text(_) => "a request",
+        Command::Text(_) | Command::GoOn(_) => "a request",
         Command::Audio(_) | Command::AudioEnd(_) => "push to talk",
         Command::Stop => "stop",
         Command::Confirm { .. } => "a confirmation",
@@ -342,6 +348,8 @@ struct Session<T: Transport> {
     results_seen: usize,
     confirms_seen: usize,
     was_stopped: bool,
+    /// The last task, while it is not done.
+    halted: Option<Value>,
 }
 
 impl<T: Transport> Session<T> {
@@ -358,6 +366,7 @@ impl<T: Transport> Session<T> {
             results_seen: 0,
             confirms_seen: 0,
             was_stopped: false,
+            halted: None,
         }
     }
 
@@ -412,6 +421,13 @@ impl<T: Transport> Session<T> {
                 self.c.capture_once()?;
                 self.last_frame = Some(Instant::now());
                 self.c.send_text(text)?;
+            }
+            Command::GoOn(text) => {
+                let Some(id) = self.halted.clone() else { return self.command(Command::Text(text), emit) };
+                self.start_request();
+                self.c.capture_once()?;
+                self.last_frame = Some(Instant::now());
+                self.c.resume_task(&id)?;
             }
             Command::Audio(pcm) => {
                 if self.c.stopped() {
@@ -479,6 +495,7 @@ impl<T: Transport> Session<T> {
                 }
             }
             BrainEvent::TaskUpdated(t) => {
+                self.halted = (t.state != "done" && t.state != "dismissed").then(|| t.task_id.clone());
                 match t.state.as_str() {
                     "done" | "stopped" | "failed" | "dismissed" => self.idle(),
                     _ => self.busy = true,
@@ -525,6 +542,7 @@ impl<T: Transport> Session<T> {
                     always: r.always.as_ref().map(|a| (a.name.clone(), a.app.clone())),
                     ahead: r.ahead.clone().unwrap_or_default(),
                     rest: r.rest == Some(true),
+                    auto: r.auto == Some(true),
                 });
             }
         }
@@ -593,6 +611,7 @@ mod tests {
             always: None,
             ahead: Vec::new(),
             rest: false,
+            auto: false,
         })
         .unwrap();
         assert_eq!(v["kind"], "confirm");

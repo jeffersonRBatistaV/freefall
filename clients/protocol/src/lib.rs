@@ -107,6 +107,9 @@ pub const OPEN_APPS: &str = "open.apps";
 /// The app shows a question that lists what a task will need (`ahead`), and
 /// says when a yes lasts until the task ends (`rest`).
 pub const CONFIRM_AHEAD: &str = "confirm.ahead";
+/// The app counts down on a question marked `auto` and then answers yes,
+/// unless the user cancels.
+pub const CONFIRM_AUTO: &str = "confirm.auto";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -446,6 +449,9 @@ pub struct ConfirmRequest {
     /// A yes covers the next steps of this kind until the task ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rest: Option<bool>,
+    /// The client may answer yes by itself after a few seconds in sight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto: Option<bool>,
 }
 
 /// What "always allow" would cover: one named button in one app.

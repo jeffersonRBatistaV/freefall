@@ -1928,3 +1928,69 @@ fn a_window_that_opens_while_the_elements_are_read_is_in_the_picture_too() {
     assert_eq!(brain.expect("ax.elements")["frame_seq"], json!(1));
     assert_eq!(*grabs.borrow(), 2, "the first picture is not sent");
 }
+
+/// Apps with windows, as the Windows launcher lists them; `open` adds one.
+struct Desk {
+    windows: Vec<(String, String, TargetBinding)>,
+    log: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+}
+impl freefall_client_core::backend::Launcher for Desk {
+    fn open(&mut self, name: &str, _: bool) -> Result<freefall_client_core::backend::Opened, String> {
+        self.log.borrow_mut().push(format!("open {name}"));
+        if name != "Calculadora" {
+            return Err("open_not_found".into());
+        }
+        self.windows.push(("CalculatorApp".into(), "Calculadora".into(), OTHER_APP));
+        Ok(freefall_client_core::backend::Opened { kind: "app", app: Some(name.into()) })
+    }
+    fn open_in(
+        &mut self,
+        app: TargetBinding,
+        url: &str,
+        _: bool,
+    ) -> Result<freefall_client_core::backend::Opened, String> {
+        self.log.borrow_mut().push(format!("{url} in {}", app.pid));
+        Ok(freefall_client_core::backend::Opened { kind: "url", app: None })
+    }
+    fn windows(&mut self) -> Vec<(String, String, TargetBinding)> {
+        self.windows.clone()
+    }
+    fn stay_behind(&mut self, _: isize, app: TargetBinding) {
+        self.log.borrow_mut().push(format!("behind {}", app.pid));
+    }
+}
+
+#[test]
+fn a_task_that_picks_its_app_moves_to_any_but_a_console() {
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = log.clone();
+    let browser = TargetBinding { pid: 78, start_time: 4 };
+    let (mut c, mut brain, h) = session_of(Mode::Background, true, move |cfg, b| {
+        cfg.apps = vec!["FixtureApp".into(), "*".into()];
+        b.launcher = Some(Box::new(Desk {
+            windows: vec![("brave".into(), "Inbox - Brave".into(), browser)],
+            log: seen,
+        }));
+        let mut capture = freefall_client_core::fakes::FakeCapture::new();
+        for owner in [APP, OTHER_APP, browser] {
+            capture.windows.push(freefall_client_core::privacy::WindowInfo { owner, rect: [100.0, 100.0, 800.0, 500.0], on_screen: true });
+        }
+        b.capture = Box::new(capture);
+    });
+    for app in [OTHER_APP, browser] {
+        h.alive.borrow_mut().insert(app.pid, app.start_time);
+    }
+    let mut open = |id: &str, name: &str| {
+        command(&mut brain, &mut c, json!([{"cmd_id": id, "line": format!("open \"{name}\""), "frame_seq": 1, "mode": "background"}]))
+    };
+    // Not running: opened behind, and found by the window that appeared.
+    assert_eq!(open("c1", "Calculadora")[0]["observed"]["target_app"], json!("CalculatorApp"));
+    // A page goes to the browser in use, whatever app it was in.
+    let r = open("c2", "https://example.com/");
+    assert_eq!((&r[0]["observed"]["target_app"], &r[0]["observed"]["open"]), (&json!("brave"), &json!("url")));
+    // Running already: nothing is opened again.
+    assert_eq!(open("c3", "calculadora")[0]["observed"]["target_app"], json!("CalculatorApp"));
+    assert_eq!(*log.borrow(), ["open Calculadora", "behind 77", "https://example.com/ in 78", "behind 78", "behind 77"]);
+    assert!(open("c4", "PowerShell")[0]["error"].as_str().unwrap().starts_with("off_target_app"));
+    assert_eq!(open("c5", "Nada")[0]["error"], json!("open_not_found"));
+}

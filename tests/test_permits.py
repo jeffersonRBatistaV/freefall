@@ -182,3 +182,52 @@ def test_a_task_the_user_did_not_start_keeps_every_question():
         assert len(questions(s)) == 2 and "rest" not in questions(s)[0]
 
     asyncio.run(run())
+
+
+def off(request, *capabilities):
+    s, t = session(False, request)
+    s.capabilities = ["confirm.ahead", *capabilities]
+    return s, WireGate(s, FakeDecider({"risk": 4}))
+
+
+@pytest.mark.parametrize(
+    "line, reason, auto, waits",
+    [
+        # A send: a few seconds to cancel, then it goes.
+        ("click 5 5", 'target is button "Enviar"', True, False),
+        ("press return", 'the focused element is field "Message", where Return may send', True, False),
+        # Gone for good: the user's yes, however long it takes.
+        ("click 5 5", 'target is button "Eliminar definitivamente"', False, True),
+        ("press shift+delete", "deletes: shift+delete", False, True),
+        ("click 5 5", 'target is button "Vaciar papelera"', False, True),
+        # What the bin gives back, or matters to nobody, is just done.
+        ("press delete", "deletes: delete", False, False),
+        ("press control+w", "quits or closes: control+w", False, False),
+        ("click 5 5", "risk 0.71 >= 0.6", False, False),
+    ],
+)
+def test_with_confirmations_off_only_what_matters_stops(line, reason, auto, waits):
+    async def run():
+        s, gate = off("haz lo que falta", "confirm.auto")
+        s.answer = None  # nobody there
+        s.cfg.max_seconds = 0.04
+        type(s).ask_s, kept = 0.01, type(s).ask_s
+        try:
+            v = await gate.finalize(parse_line(line), Verdict("confirm", reason))
+        finally:
+            type(s).ask_s = kept
+        asked = questions(s)
+        assert [q.get("auto", False) for q in asked] == ([auto] if auto or waits else [])
+        # No answer is a no, also for a send: it is the app that says yes.
+        assert v.action == ("deny" if asked else "allow")
+
+    asyncio.run(run())
+
+
+def test_a_client_that_cannot_count_down_is_not_asked_about_a_send():
+    async def run():
+        s, gate = off("mándale un mensaje a Ana")
+        v = await gate.finalize(parse_line("click 5 5"), Verdict("confirm", 'target is button "Enviar"'))
+        assert v.action == "allow" and not questions(s)
+
+    asyncio.run(run())

@@ -181,6 +181,12 @@ struct InputRefusal {
 }
 
 /// Browsers a web address can be opened in, by executable name.
+/// Between two looks for the window of an app just opened.
+const OPENING: Duration = Duration::from_millis(250);
+/// In `ClientConfig::apps`: `open "Name"` may move to any app.
+pub const ANY_APP: &str = "*";
+/// Consoles run whatever is typed: a task never picks one by itself.
+const CONSOLES: &[&str] = &["windowsterminal", "wt", "cmd", "powershell", "pwsh", "conhost", "bash", "wsl", "mintty"];
 const BROWSERS: &[&str] = &["chrome", "msedge", "brave", "firefox", "opera", "vivaldi", "chromium", "librewolf"];
 
 /// Only attribute refusals when the plan identifies exactly one input family.
@@ -392,6 +398,7 @@ impl<T: Transport> Client<T> {
         }
         if self.cfg.confirm == ConfirmPolicy::Ask {
             capabilities.push(crate::protocol::CONFIRM_AHEAD.to_string());
+            capabilities.push(crate::protocol::CONFIRM_AUTO.to_string());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -481,6 +488,11 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Take up a stopped task again: the brain knows what it already did.
+    pub fn resume_task(&mut self, task_id: &Value) -> Result<(), String> {
+        self.send(ev::TASK_ACTIVATE, &json!({ "task_id": task_id }))
     }
 
     /// The user's answer to a confirmation the session kept for them
@@ -1157,6 +1169,9 @@ impl<T: Transport> Client<T> {
                 let opened = launcher.open_in(binding, name.trim(), forward)?;
                 return Ok(json!({ "via": "launch", "open": opened.kind }));
             }
+            if self.cfg.apps.iter().any(|a| a == ANY_APP) {
+                return self.open_any(name.trim(), web);
+            }
             let chosen = self.cfg.apps.iter().find(|a| app(a) == app(name)).cloned();
             return self.switch_app(&chosen.ok_or("off_target_app")?);
         }
@@ -1188,6 +1203,64 @@ impl<T: Transport> Client<T> {
         });
         self.look_at = Some((there.ok_or("open_not_found")?.id, self.b.capture.work_window()));
         Ok(json!({ "via": "launch", "open": "screen" }))
+    }
+
+    /// The task picks its app: the running one with that name, or a new one.
+    /// A web page goes to the browser in use.
+    fn open_any(&mut self, name: &str, web: bool) -> Result<Value, String> {
+        if self.cfg.mode == Mode::DryRun {
+            return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+        }
+        let forward = self.cfg.mode == Mode::Drive;
+        let bare = |s: &str| {
+            let s = s.trim().to_lowercase();
+            s.trim_end_matches(".exe").chars().filter(|c| c.is_alphanumeric()).collect::<String>()
+        };
+        let launcher = self.b.launcher.as_mut().ok_or("off_target_app")?;
+        let names: Vec<String> = if web { Vec::new() } else { launcher.names(name) };
+        if names.iter().any(|n| CONSOLES.contains(&bare(n).as_str())) {
+            return Err("off_target_app: a console is never opened by a task".into());
+        }
+        let wanted = |(exe, title, _): &(String, String, TargetBinding)| {
+            if web {
+                return BROWSERS.contains(&exe.to_lowercase().as_str());
+            }
+            names.iter().any(|n| {
+                let (n, t) = (n.trim().to_lowercase(), title.trim().to_lowercase());
+                bare(exe) == bare(&n) || t == n || ["- ", "\u{2013} ", "\u{2014} "].iter().any(|d| t.ends_with(&format!("{d}{n}")))
+            })
+        };
+        let before = launcher.windows();
+        let front = launcher.front();
+        let mut found = before.iter().find(|w| wanted(w)).cloned();
+        let mut kind = "app";
+        if let (Some((_, _, browser)), true) = (&found, web) {
+            kind = launcher.open_in(*browser, name, forward)?.kind;
+        } else if found.is_none() {
+            kind = launcher.open(name, forward)?.kind;
+            if !matches!(kind, "app" | "url") {
+                // A folder or a mail draft shows in a program of its own.
+                return Ok(json!({ "via": "launch", "open": kind }));
+            }
+            for _ in 0..40 {
+                std::thread::sleep(OPENING);
+                let now = launcher.windows();
+                let new = |w: &&(String, String, TargetBinding)| !web && !before.iter().any(|b| b.2 == w.2);
+                found = now.iter().find(|w| wanted(w)).or_else(|| now.iter().find(new)).cloned();
+                if found.is_some() {
+                    break;
+                }
+            }
+        }
+        let (exe, _, binding) = found.ok_or("open_not_found")?;
+        if !forward {
+            launcher.stay_behind(front, binding);
+        }
+        self.b.capture.refresh();
+        let display = privacy::private_display(binding, &self.b.capture.displays(), &self.b.capture.windows())
+            .ok_or("open_not_found")?;
+        self.move_to(binding, display, &exe);
+        Ok(json!({ "via": "launch", "open": kind, "opened_app": exe, "target_app": exe }))
     }
 
     /// Move a Private session to another app the user chose. From here on only
@@ -1223,6 +1296,11 @@ impl<T: Transport> Client<T> {
         let (Some(binding), Some(display)) = (found, display) else {
             return Err("open_not_found".into());
         };
+        self.move_to(binding, display, name);
+        Ok(json!({ "via": "launch", "open": "app", "opened_app": name, "target_app": name }))
+    }
+
+    fn move_to(&mut self, binding: TargetBinding, display: u32, name: &str) {
         self.release_input();
         self.cfg.scope = CaptureScope::Private { display, binding, name: name.to_string() };
         self.b.capture.bind(binding);
@@ -1234,7 +1312,6 @@ impl<T: Transport> Client<T> {
         self.field = None;
         self.selected = false;
         self.secure.clear();
-        Ok(json!({ "via": "launch", "open": "app", "opened_app": name, "target_app": name }))
     }
 
     /// Background's select all. None: the line runs as usual.

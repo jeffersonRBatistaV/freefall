@@ -62,8 +62,31 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
 /// as (name for `--private`, a window title). The names `--private` refuses
 /// (Windows Terminal, the Store app frame host) are left out.
 pub fn visible_apps() -> Vec<(String, String)> {
+    app_windows().into_iter().map(|(name, title, _)| (name, title)).collect()
+}
+
+/// The app a task starts in when it picks its own: the one the user has in
+/// front, else a browser opened behind.
+pub fn start_app() -> Result<String, String> {
+    use freefall_client_core::backend::Launcher as _;
+    if let Some((name, _, _)) = app_windows().into_iter().next() {
+        return Ok(name);
+    }
+    launch::WinLauncher.open("Microsoft Edge", false)?;
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if let Some((name, _, _)) = app_windows().into_iter().next() {
+            return Ok(name);
+        }
+    }
+    Err("no app has a window open: open any app first".into())
+}
+
+/// [`visible_apps`] with the instance each window belongs to, the front one
+/// first.
+pub fn app_windows() -> Vec<(String, String, TargetBinding)> {
     let own = std::process::id();
-    let mut apps: Vec<(String, String)> = Vec::new();
+    let mut apps: Vec<(String, String, TargetBinding)> = Vec::new();
     for w in probe::raw_windows() {
         if !w.visible || w.cloaked || w.iconic || w.tool || w.pid == own {
             continue;
@@ -83,8 +106,10 @@ pub fn visible_apps() -> Vec<(String, String)> {
         {
             continue;
         }
-        if !apps.iter().any(|(n, _)| n.eq_ignore_ascii_case(&stem)) {
-            apps.push((stem, title));
+        if !apps.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(&stem)) {
+            // A Store app's window belongs to a frame host: its own process.
+            let Ok(binding) = find_target(&stem) else { continue };
+            apps.push((stem, title, binding));
         }
     }
     apps

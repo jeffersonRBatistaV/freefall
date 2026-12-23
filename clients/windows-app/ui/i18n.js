@@ -44,6 +44,21 @@ const STRINGS = {
     whyUnanswered: "It stopped because a question went five minutes without an answer.",
     whyDenied: "It stopped because you did not allow a step.",
     whyBlocked: "It stopped because a safety rule blocked a step.",
+    goesTitle: "About to go:",
+    goesIn: "{what} in {n} s",
+    now: "Now",
+    aboutSend: "Press {name}",
+    aboutReturn: "Send",
+    sendWait: "Notice before sending",
+    sendWaitHelp: "A message goes by itself after this time unless you cancel. Paying, deleting for good and passwords always wait for you.",
+    seconds: "{n} seconds",
+    mood_idle: "",
+    mood_listen: "Listening",
+    mood_think: "Thinking",
+    mood_work: "Working",
+    mood_pause: "Waiting for you",
+    mood_error: "Could not finish",
+    mood_done: "Done",
     wasWrong: "This is not right",
     wrongNoted: "Noted. It counts as not done in Tokens.",
     wentModel: "Model",
@@ -90,6 +105,7 @@ const STRINGS = {
     drive: "Drive",
     guide: "Guide",
     app: "App",
+    anyApp: "Freefall picks the app",
     wholeScreen: "Whole screen",
     refreshApps: "Refresh the list of apps",
     emptyTitle: "What should Freefall do?",
@@ -104,7 +120,7 @@ const STRINGS = {
     hint: "Hold {key} to talk. Esc twice stops.",
     hintNoVoice: "To talk, pick a voice service in Settings.",
     noteDryrun: "Shows where it would act. Clicks and types nothing.",
-    noteBackground: "Acts inside the app you pick. Your pointer never moves.",
+    noteBackground: "Works behind your windows. Your pointer never moves.",
     noteDrive: "Uses your real mouse and keyboard. Touch them to take over.",
     noteGuide: "Explains and points. Never acts.",
     driveOff: "Drive is off. Allow it in Settings.",
@@ -341,6 +357,21 @@ const STRINGS = {
     whyUnanswered: "Se detuvo porque una pregunta pasó cinco minutos sin respuesta.",
     whyDenied: "Se detuvo porque no permitiste un paso.",
     whyBlocked: "Se detuvo porque una regla de seguridad bloqueó un paso.",
+    goesTitle: "Está por salir:",
+    goesIn: "{what} en {n} s",
+    now: "Ahora",
+    aboutSend: "Pulsar {name}",
+    aboutReturn: "Enviar",
+    sendWait: "Aviso antes de enviar",
+    sendWaitHelp: "El mensaje sale solo al pasar este tiempo si no lo cancelas. Pagar, borrar para siempre y las contraseñas siempre te esperan.",
+    seconds: "{n} segundos",
+    mood_idle: "",
+    mood_listen: "Escuchando",
+    mood_think: "Pensando",
+    mood_work: "Trabajando",
+    mood_pause: "Te espera",
+    mood_error: "No pudo terminar",
+    mood_done: "Hecho",
     wasWrong: "No quedó bien",
     wrongNoted: "Anotado. Cuenta como no cumplida en Consumo.",
     wentModel: "Modelo",
@@ -387,6 +418,7 @@ const STRINGS = {
     drive: "Conducir",
     guide: "Guía",
     app: "App",
+    anyApp: "La elige Freefall",
     wholeScreen: "Toda la pantalla",
     refreshApps: "Actualizar la lista de apps",
     emptyTitle: "¿Qué quieres que haga Freefall?",
@@ -401,7 +433,7 @@ const STRINGS = {
     hint: "{key} para hablar. Esc dos veces: parar.",
     hintNoVoice: "Para hablar, elige un servicio de voz en Ajustes.",
     noteDryrun: "Muestra dónde actuaría. No hace clic ni escribe.",
-    noteBackground: "Actúa dentro de la app que elijas. Tu puntero no se mueve.",
+    noteBackground: "Trabaja detrás de tus ventanas. Tu puntero no se mueve.",
     noteDrive: "Usa tu ratón y teclado reales. Tócalos para retomar el control.",
     noteGuide: "Explica y señala. Nunca actúa.",
     driveOff: "Conducir está desactivado. Actívalo en Ajustes.",
@@ -641,4 +673,10 @@ function inWords(line) {
     case "scroll": case "wait": case "drag": case "note": case "focus": case "point": case "inspect": return t("do_" + verb);
     default: return line;
   }
+}
+
+// What a send is about to press: the name the brain read on it.
+function aboutTo(summary) {
+  const name = /(?:button|link|menu item|tab) "([^"]{1,60})"/.exec(summary)?.[1];
+  return name ? t("aboutSend", { name }) : t("aboutReturn");
 }

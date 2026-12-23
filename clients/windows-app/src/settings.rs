@@ -27,6 +27,9 @@ pub struct Settings {
     pub mode: String,
     /// The app Private and Background mode bind to (executable name).
     pub private_app: String,
+    /// Background: the task picks its app by itself, starting in the one in
+    /// front. Off: it stays in `private_app` (and `more_apps`).
+    pub any_app: bool,
     /// More apps a Background or Private task may move to.
     pub more_apps: Vec<String>,
     /// Share only `private_app`, in every mode.
@@ -39,6 +42,9 @@ pub struct Settings {
     /// Ask before risky steps (send, delete, pay, credentials). Off: only
     /// before closing apps; the brain's deny rules still hold.
     pub ask_before_risky: bool,
+    /// Seconds a send stays in sight, to cancel, before it goes by itself
+    /// (with `ask_before_risky` off).
+    pub send_wait: u32,
     /// Remember earlier requests (memory.json) and send them to the brain.
     pub remember: bool,
     /// Learn from finished tasks and from what the user decides (learned.rs).
@@ -67,11 +73,13 @@ impl Default for Settings {
             live_provider: String::new(),
             mode: "dry-run".into(),
             private_app: String::new(),
+            any_app: true,
             more_apps: Vec::new(),
             private_only: false,
             drive_allowed: false,
             share_for_tools: false,
             ask_before_risky: true,
+            send_wait: 3,
             remember: true,
             learn: true,
             speak_replies: false,

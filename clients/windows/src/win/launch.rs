@@ -163,6 +163,34 @@ impl Launcher for WinLauncher {
         Ok(Opened { kind: "url", app: None })
     }
 
+    fn windows(&mut self) -> Vec<(String, String, freefall_client_core::privacy::TargetBinding)> {
+        super::app_windows()
+    }
+
+    fn names(&mut self, name: &str) -> Vec<String> {
+        let mut names = vec![name.to_string()];
+        if let Ok(app) = find(name) {
+            names.push(launch_names::program(&app.id));
+            names.push(app.name);
+        }
+        names
+    }
+
+    fn front(&mut self) -> isize {
+        // SAFETY: a plain window query.
+        unsafe { GetForegroundWindow() }.0 as isize
+    }
+
+    fn stay_behind(&mut self, front: isize, app: freefall_client_core::privacy::TargetBinding) {
+        let before = probe::hwnd(front);
+        let mut pid = 0;
+        // SAFETY: a plain window query; a stale handle fails.
+        unsafe { GetWindowThreadProcessId(before, Some(&mut pid)) };
+        if front != 0 && pid != app.pid {
+            keep_in_front(before, app.pid);
+        }
+    }
+
     fn find(&mut self, name: &str) -> Result<freefall_client_core::privacy::TargetBinding, String> {
         super::find_target(name)
     }

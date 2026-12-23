@@ -96,7 +96,7 @@ function renderMain() {
   }
   $("drive-note").textContent = t(s.drive_allowed ? "noteDrive" : "driveOff");
   $("scope-mode").textContent = t(MODE_NAMES[s.mode] || "dryrun");
-  $("scope-app").textContent = s.private_app ? appName(s.private_app) : t("wholeScreen");
+  $("scope-app").textContent = s.mode === "background" && s.any_app !== false ? t("anyApp") : s.private_app ? appName(s.private_app) : t("wholeScreen");
   $("scope").classList.toggle("driving", s.mode === "drive");
   $("scope").title = t(NOTES[s.mode] || "noteDryrun");
   $("hint").textContent = s.stt ? t("hint", { key: s.shortcut.replace("Control", "Ctrl") }) : t("hintNoVoice");
@@ -142,14 +142,15 @@ async function refreshApps() {
   const apps = await call("list_apps").catch(() => []);
   const s = snap.settings;
   pick.innerHTML = "";
-  pick.append(el("option", { value: "" }, t("wholeScreen")));
+  const back = s.mode === "background";
+  pick.append(el("option", { value: back ? "*" : "" }, t(back ? "anyApp" : "wholeScreen")));
   const names = apps.map((a) => a.name);
   if (s.private_app && !names.includes(s.private_app)) apps.unshift({ name: s.private_app, title: "" });
   for (const a of apps) {
     const label = a.title ? `${appName(a.name)}: ${a.title.slice(0, 40)}` : appName(a.name);
     pick.append(el("option", { value: a.name }, label));
   }
-  pick.value = s.private_app || "";
+  pick.value = back && s.any_app !== false ? "*" : s.private_app || (back ? "*" : "");
   renderMoreApps(apps);
 }
 
@@ -158,7 +159,7 @@ function renderMoreApps(apps) {
   const s = snap.settings;
   const more = s.more_apps || [];
   const box = $("more-apps");
-  box.hidden = !s.private_app || !(s.mode === "background" || s.private_only);
+  box.hidden = !s.private_app || (s.mode === "background" && s.any_app !== false) || !(s.mode === "background" || s.private_only);
   const title = () => {
     const n = (s.more_apps || []).filter((a) => a !== s.private_app).length;
     $("more-apps-title").textContent = n ? t("moreAppsN", { n }) : t("moreApps");
@@ -185,18 +186,14 @@ function renderMoreApps(apps) {
 let wantedMode = null; // Background, chosen before its app
 async function setMode(mode, app) {
   const s = snap.settings;
-  if (mode === "background" && !app) {
-    wantedMode = mode;
-    notice(t("pickApp"));
-    document.querySelector(".target").classList.add("wanted");
-    $("app-pick").focus();
-    return;
-  }
+  // Coming to Background: as it was there; leaving it, the whole screen.
+  if (mode !== s.mode) app = mode === "background" ? (s.any_app !== false || !s.private_app ? "*" : s.private_app) : s.private_only ? s.private_app : app === "*" ? "" : app;
   wantedMode = null;
   document.querySelector(".target").classList.remove("wanted");
   await call("set_mode", { mode, privateApp: app, privateOnly: s.private_only || false });
   s.mode = mode;
-  s.private_app = app;
+  if (mode === "background") s.any_app = app === "*";
+  if (app !== "*") s.private_app = app;
   renderMain();
   refreshApps();
 }
@@ -281,7 +278,13 @@ function closeLog(how, text) {
   for (const b of document.querySelectorAll(".wrong, .goon")) b.remove();
   if (log && how === "bad") {
     const b = el("button", { type: "button", class: "goon" }, t("goOn"));
-    b.addEventListener("click", () => { b.remove(); $("text").value = t("goOnText"); sendText(); });
+    b.addEventListener("click", () => {
+      b.remove();
+      if (REMOTE) { $("text").value = t("goOnText"); sendText(); return; }
+      newTask(t("goOn"));
+      waitForAnswer();
+      invoke("go_on", { text: t("goOnText") }).catch(() => finish(""));
+    });
     log.after(b);
   }
   if (log && how === "good" && !REMOTE) {
@@ -332,7 +335,7 @@ function speak(text) {
 }
 
 // `offer`: a box to tick with the answer ("always allow this").
-function askCard(id, title, body, yes, no, onAnswer, seconds, offer) {
+function askCard(id, title, body, yes, no, onAnswer, seconds, offer, goes) {
   const card = el("div", { class: "ask", role: "alertdialog", "data-ask": id });
   const answer = (ok) => { card.remove(); clearInterval(timer); onAnswer(ok, tick0.checked); };
   const tick0 = el("input", { type: "checkbox" });
@@ -343,7 +346,7 @@ function askCard(id, title, body, yes, no, onAnswer, seconds, offer) {
   let left = Math.floor(seconds || 0);
   let timer;
   if (left > 0) {
-    const tick = () => { noBtn.textContent = `${no} (${left})`; if (left-- <= 0) { card.remove(); clearInterval(timer); } };
+    const tick = () => { (goes ? yesBtn : noBtn).textContent = `${goes ? yes : no} (${left})`; if (left-- <= 0) { card.remove(); clearInterval(timer); } };
     tick();
     timer = setInterval(tick, 1000);
   }
@@ -443,6 +446,10 @@ function handleAgent(e) {
         const list = e.ahead.map((k) => t("ahead_" + k)).join(", ");
         askCard(e.id, t("aheadTitle"), `${list}. ${t("aheadBody")}`, t("aheadYes"), t("aheadNo"), (ok) => call("confirm", { id: e.id, approved: ok }), e.countdown_s);
         speak(`${t("aheadTitle")} ${list}`);
+        break;
+      }
+      if (e.auto) {
+        askCard(e.id, t("goesTitle"), aboutTo(e.summary), t("now"), t("cancel"), (ok) => call("confirm", { id: e.id, approved: ok }), e.countdown_s, null, true);
         break;
       }
       askCard(e.id, t("confirmTitle"), e.rest ? `${e.summary}. ${t("restOfTask")}` : e.summary, t("allow"), t("deny"), (ok, always) => call("confirm", { id: e.id, approved: ok, always }), e.countdown_s,
@@ -1095,6 +1102,8 @@ function renderSettings(tab = 0) {
   const companionBox = el("input", { type: "checkbox", checked: s.companion });
   const privateBox = el("input", { type: "checkbox", checked: s.private_only });
   const toolsBox = el("input", { type: "checkbox", checked: s.share_for_tools });
+  const waitSel = el("select", {}, [3, 5, 10].map((n) => el("option", { value: String(n) }, t("seconds", { n }))));
+  waitSel.value = String(s.send_wait || 3);
   const askBox = el("input", { type: "checkbox", checked: s.ask_before_risky !== false });
   const learnBox = el("input", { type: "checkbox", checked: s.learn !== false });
   const rememberBox = el("input", { type: "checkbox", checked: s.remember !== false });
@@ -1142,7 +1151,7 @@ function renderSettings(tab = 0) {
     modelsSection: [provider.el, decider.el, stt.el, keysTitle, keysHelp, keysBox],
     voiceSection: [field(t("language"), lang, t("languageHelp")), field(t("shortcut"), shortcut, t("shortcutHelp")), check(wordsBox, "liveWords"), check(speakBox, "speak"),
       ...(s.live_provider ? [field(t("liveModel"), liveSel, t("liveModelHelp")), liveKey] : [])],
-    permitSection: [check(askBox, "askRisky"), check(privateBox, "privateOnly"), check(toolsBox, "shareTools"),
+    permitSection: [check(askBox, "askRisky"), field(t("sendWait"), waitSel, t("sendWaitHelp")), check(privateBox, "privateOnly"), check(toolsBox, "shareTools"),
       el("h2", {}, t("driveSection")), driveBox],
     usageSection: [usageTable()],
     memorySection: [check(learnBox, "learn"), learnedList(), check(rememberBox, "remember"),
@@ -1174,7 +1183,7 @@ function renderSettings(tab = 0) {
         if (!provider.value()) { notice(t("pickPlanner")); return; }
         const settings = { ...s, provider: provider.value(), decider: decider.value(), stt: stt.value(),
           stt_language: lang.value.trim(), shortcut: shortcut.value.trim(), live_words: wordsBox.checked, live_provider: liveSel.value, speak_replies: speakBox.checked,
-          companion: companionBox.checked, private_only: privateBox.checked, share_for_tools: toolsBox.checked, ask_before_risky: askBox.checked, remember: rememberBox.checked, learn: learnBox.checked, drive_allowed: driveAllowed, language: uiLang.value };
+          companion: companionBox.checked, private_only: privateBox.checked, share_for_tools: toolsBox.checked, ask_before_risky: askBox.checked, send_wait: Number(waitSel.value), remember: rememberBox.checked, learn: learnBox.checked, drive_allowed: driveAllowed, language: uiLang.value };
         if (!settings.drive_allowed && settings.mode === "drive") settings.mode = "dry-run";
         await call("save_settings", { settings, keys: { ...collectKeys(liveKey), ...collectKeys(keysBox) } });
         await load();

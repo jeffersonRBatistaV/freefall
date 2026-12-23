@@ -400,3 +400,25 @@ fn consent_is_asked_once_per_set_of_recipients() {
     cmd_tx.send(Command::Quit).unwrap();
     w.join().unwrap();
 }
+
+#[test]
+fn going_on_takes_up_the_stopped_task_and_only_a_finished_one_is_asked_again() {
+    let (cmds, events, mut brain, worker) = start("goon");
+    wait_for(&events, |e| matches!(e, Event::ConsentNeeded { .. }));
+    cmds.send(Command::Consent(true)).unwrap();
+    wait_for(&events, |e| matches!(e, Event::Ready));
+    cmds.send(Command::Text("save the form".into())).unwrap();
+    assert_eq!(brain.next_event().0, "input.text.append");
+    let task = |state: &str| json!({"task_id": 7, "state": state, "title": "save the form"});
+    brain.say("task.updated", task("active"));
+    brain.say("task.updated", task("stopped"));
+    wait_for(&events, |e| matches!(e, Event::Task { state, .. } if state == "stopped"));
+    cmds.send(Command::GoOn("go on".into())).unwrap();
+    assert_eq!(brain.next_event(), ("task.activate".into(), json!({"task_id": 7})));
+    brain.say("task.updated", task("done"));
+    wait_for(&events, |e| matches!(e, Event::Task { state, .. } if state == "done"));
+    cmds.send(Command::GoOn("go on".into())).unwrap();
+    assert_eq!(brain.next_event().0, "input.text.append");
+    cmds.send(Command::Quit).unwrap();
+    worker.join().unwrap();
+}

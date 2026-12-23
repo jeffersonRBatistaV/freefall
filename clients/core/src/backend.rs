@@ -184,6 +184,22 @@ pub trait Launcher {
     fn open_in(&mut self, _browser: TargetBinding, _url: &str, _forward: bool) -> Result<Opened, String> {
         Err("off_target_app".into())
     }
+    /// The apps with a window in sight, the front one first: executable
+    /// name, window title and instance. Never consoles, the desktop or this app.
+    fn windows(&mut self) -> Vec<(String, String, TargetBinding)> {
+        Vec::new()
+    }
+    /// What else an app may be called: its name in the Start menu and its
+    /// program's ("Calculadora" is "Calculator").
+    fn names(&mut self, name: &str) -> Vec<String> {
+        vec![name.to_string()]
+    }
+    /// The window in front, for [`Launcher::stay_behind`].
+    fn front(&mut self) -> isize {
+        0
+    }
+    /// An app just opened in the background came forward: put `front` back.
+    fn stay_behind(&mut self, _front: isize, _app: TargetBinding) {}
     /// The running instance of an app, by executable name.
     fn find(&mut self, _name: &str) -> Result<TargetBinding, String> {
         Err("open_not_found".into())

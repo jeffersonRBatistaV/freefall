@@ -23,7 +23,7 @@ from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
 from brain_host import as_brain_host
-from test_server import ack, client, send, until
+from test_server import ack, client, frame, send, until
 
 import base64
 from io import BytesIO
@@ -493,5 +493,28 @@ def test_a_question_waits_longer_in_a_long_task():
             assert s.ask_s == 60
             s.cfg.max_seconds = 3600
             assert s.ask_s == 300
+
+    asyncio.run(run())
+
+
+def test_a_task_taken_over_goes_on_from_where_it_was(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [["press tab", "wait 5"], ['done "saved it"']], seen)
+
+    async def run():
+        async with client("background", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="save the form")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "computer.commands")
+            await send(ws, "computer.input.nack", scope="user_input", cmd_ids=[], released=[])
+            halted = await until(ws, "task.updated", state="stopped")
+            await ws.send(frame(18))
+            await send(ws, "task.activate", task_id=halted["task_id"])
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "saved it"'
+            said = "\n".join(seen[1])
+            assert "save the form" in said and "do not repeat what is done" in said and "press tab" in said
 
     asyncio.run(run())
