@@ -431,7 +431,9 @@ RECOVERY_HINTS = {
     "off_target_window": "that point is not on the app's own window here (another window may cover it). Act on "
     "the listed elements instead: type #N \"text\" adds to a field's text, press #N presses a button.",
     "background_shortcut": "Background mode on Windows cannot send shortcuts (ctrl, alt, win), so it cannot "
-    "copy or paste. The one exception: press ctrl+a and then type replaces the whole text of a field. Finish what you can without them; if the task needs one, end with say telling the "
+    "copy or paste. The one exception: press ctrl+a and then type replaces the whole text of a field. Text "
+    "inside a drawing or canvas is no field: double-click it, press end, press backspace once per character, then "
+    "type. Finish what you can without them; if the task needs one, end with say telling the "
     "user, in their language, that this step needs Drive mode.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
     "off_target_element": "that element is not in the app you are working in. Use the elements listed this turn.",
