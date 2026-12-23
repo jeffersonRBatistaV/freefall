@@ -267,6 +267,8 @@ function finish(how, text) {
   running = false;
   opened = false;
   clearTimeout(waitTimer);
+  // What the task still asked for is moot.
+  for (const c of document.querySelectorAll('.ask:not([data-ask="consent_needed"])')) c.remove();
   closeLog(how, text);
   renderGo();
 }
@@ -302,7 +304,7 @@ function askCard(id, title, body, yes, no, onAnswer, seconds, offer) {
   const yesBtn = el("button", { class: "btn primary", onclick: () => answer(true) }, yes);
   const noBtn = el("button", { class: "btn", onclick: () => answer(false) }, no);
   card.append(el("p", {}, el("strong", {}, title), " ", body),
-    offer ? el("label", { class: "check" }, tick0, el("span", {}, offer)) : null, el("div", { class: "row" }, noBtn, yesBtn));
+    offer ? el("label", { class: "check" }, tick0, el("span", {}, offer)) : "", el("div", { class: "row" }, noBtn, yesBtn));
   let left = Math.floor(seconds || 0);
   let timer;
   if (left > 0) {
@@ -498,6 +500,7 @@ function busy() { return !!steps; }
 function showEmpty() {
   if (!emptyTemplate) return;
   const page = emptyTemplate.cloneNode(true);
+  if (REMOTE) page.querySelector('[data-i18n="emptyBody"]').textContent = t("emptyRemote");
   const asked = [];
   for (const c of [...chats].sort((a, b) => b.updated - a.updated)) {
     const box = document.createElement("div");

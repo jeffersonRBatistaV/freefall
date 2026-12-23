@@ -6,7 +6,7 @@ from freefall.brain.prompt import LONG_TASK_HINT, system_prompt
 from freefall.config import Config
 from freefall.providers.fake import FakeProvider
 
-from test_server import ack, client, send, until
+from test_server import HEADER, ack, client, send, until
 
 
 def _planner(monkeypatch, replies, seen, gate=None):
@@ -42,6 +42,34 @@ def test_text_during_a_task_steers_it(monkeypatch):
             await until(ws, "task.updated", state="done")
             assert len(seen) == 2 and "no, the second one" in seen[1]
             assert "press the first button" in seen[1]
+
+    asyncio.run(run())
+
+
+def test_voice_and_text_steer_one_task(monkeypatch):
+    """Typed, then spoken ("search", from the fake recognizer), then typed again: one task with all three."""
+
+    async def run():
+        gate, seen = asyncio.Event(), []
+        _planner(monkeypatch, [["click 4 6", "click 9 9"], ['done "ok"']], seen, gate)
+        async with client() as (ws, s):
+            await send(ws, "input.text.append", text="trim the clip")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 1200)  # a square wave, not silence
+            await send(ws, "input.audio.end")
+            while s.planning is None or not s.planning._steers:
+                await asyncio.sleep(0.01)
+            await send(ws, "input.text.append", text="and add music")
+            while s.planning._steers < 2:
+                await asyncio.sleep(0.01)
+            await ack(ws, c)
+            gate.set()
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"].startswith("done")
+            await ack(ws, c)
+            await until(ws, "task.updated", state="done")
+            assert all(said in seen[1] for said in ("trim the clip", "search", "and add music"))
+            assert len(s.tasks.list()) == 1
 
     asyncio.run(run())
 

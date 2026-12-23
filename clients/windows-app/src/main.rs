@@ -902,6 +902,9 @@ fn from_afar(app: &AppHandle, from: &str, cmd: &str, args: serde_json::Value) ->
         "stop" => done(stop(app.state::<Shared>())),
         "confirm" => done(answer(app, from, text("id"), yes("approved"), Some(yes("always")))),
         "consent" => done(agree(app, from, yes("yes"))),
+        "set_chat" if app.state::<Shared>().remote.busy() && *app.state::<Shared>().chat.lock().unwrap() != text("id") => {
+            Err("a task is under way".into())
+        }
         "set_chat" => done(show_chat(app, from, text("id"))),
         "forget_chat" => done(drop_chat(app, from, text("id"))),
         "files_undo" => value(serde_json::to_value(files_undo(text("id"))?)),

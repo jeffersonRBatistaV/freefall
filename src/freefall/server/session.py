@@ -1469,8 +1469,9 @@ class Session:
                         else f"not finished ({result.status})"
                     )
                 self.remember(t, outcome)
-                if b.folders is not None and b.folders.moved:  # however it ended: the app offers Undo
-                    detail = json.dumps(dict(id=b.folders.id, n=len(b.folders.moved)))
+                folders = getattr(b, "folders", None)
+                if folders is not None and folders.moved:  # however it ended: the app offers Undo
+                    detail = json.dumps(dict(id=folders.id, n=len(folders.moved)))
                     await self.emit("computer.label.updated", label="Files moved", detail=detail)
                 if routine is None:
                     self.learn(b, t, result.status)

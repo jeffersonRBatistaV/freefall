@@ -123,7 +123,13 @@
     if (!key) { closed("remoteNoKey"); return; }
     let m;
     for (;;) {
-      try { m = await ask("mirror"); break; } catch (e) { if (e === t("remoteOld")) return; closed("remoteLost"); await rest(2000); }
+      try {
+        m = await ask("mirror");
+        // Just started: its own panel has not opened its chats yet, and one
+        // made up here would take the place of the one in use.
+        if (m.chats?.chats?.length) break;
+        await rest(500);
+      } catch (e) { if (e === t("remoteOld")) return; closed("remoteLost"); await rest(2000); }
     }
     back();
     // The computer's chats, as they are there.

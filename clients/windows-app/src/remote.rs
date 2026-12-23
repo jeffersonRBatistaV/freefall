@@ -53,6 +53,8 @@ struct Inner {
     feeds: BTreeMap<String, String>,
     brain: Value,
     busy: bool,
+    /// Asked, and not yet a task: another page must not change chat under it.
+    asked: bool,
     asking: Vec<(Instant, Value)>,
 }
 
@@ -75,6 +77,7 @@ impl Hub {
             ("brain", _) => i.brain = payload.clone(),
             ("agent", "confirm" | "consent_needed") => i.asking.push((Instant::now(), payload.clone())),
             ("agent", "task") => {
+                i.asked = false;
                 i.busy = payload["state"] == "active";
                 if !i.busy {
                     i.asking.clear();
@@ -82,8 +85,11 @@ impl Hub {
             }
             ("agent", "ended" | "stopped") => {
                 i.busy = false;
+                i.asked = false;
                 i.asking.clear();
             }
+            ("peer", "asked") => i.asked = true,
+            ("agent", "error") => i.asked = false,
             ("peer", "answered") => i.asking.retain(|(_, a)| a.get("id") != payload.get("id") && a["kind"] != payload["id"]),
             _ => {}
         }
@@ -94,6 +100,11 @@ impl Hub {
             i.events.pop_front();
         }
         self.wake.notify_all();
+    }
+
+    pub fn busy(&self) -> bool {
+        let i = self.inner.lock().unwrap();
+        i.busy || i.asked
     }
 
     pub fn keep_chats(&self, chats: Value) {
@@ -128,7 +139,7 @@ impl Hub {
                 Some(a)
             })
             .collect();
-        json!({ "seq": i.seq, "chats": i.chats, "feeds": i.feeds, "brain": i.brain, "busy": i.busy, "asking": asking })
+        json!({ "seq": i.seq, "chats": i.chats, "feeds": i.feeds, "brain": i.brain, "busy": i.busy || i.asked, "asking": asking })
     }
 
     /// The events after `after`, waiting for one. `reset`: some are gone.
