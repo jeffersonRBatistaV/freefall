@@ -166,7 +166,8 @@ impl Sketch {
                     let tail = if down { tip + 80.0 } else { tip - 80.0 };
                     vec![x + w / 2.0 + 60.0, tail, x + w / 2.0, tip]
                 }
-                "step" => vec![x, y],
+                // Its far corner too: a badge alone lies over the control beside it.
+                "step" => vec![x - 3.0, y - 3.0, x + w + 3.0, y + h + 3.0],
                 "label" | "card" | "text" | "answer" => vec![x, y + h + 6.0],
                 _ => vec![x - 3.0, y - 3.0, w + 6.0, h + 6.0],
             };

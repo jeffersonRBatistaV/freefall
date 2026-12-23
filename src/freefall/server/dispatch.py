@@ -105,7 +105,9 @@ def stale(cmd, frame, latest, now):
         latest.meta.get("display"),
     ):
         return True
-    if cmd.verb in PRESSES_NOTHING or frame.jpeg == latest.jpeg:
+    # A drawing acts on nothing either. Live: Guide's own answer card and boxes
+    # changed the pixels between an arrow's two ends, and the arrow was dropped.
+    if cmd.verb in PRESSES_NOTHING or cmd.verb in draw.ALL_DRAW_VERBS or frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)

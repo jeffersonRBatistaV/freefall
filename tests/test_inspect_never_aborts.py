@@ -39,6 +39,7 @@ def test_a_changed_screen_does_not_make_inspect_stale():
     # The same frames make a click stale: the setup is the #938 case.
     assert stale(parse_line("click 250 120"), old, new, now)
     assert not stale(parse_line("inspect 250 120 88 60"), old, new, now)
+    assert not stale(parse_line('arrow 10 10 250 120 "Here"'), old, new, now), "a drawing presses nothing"
 
 
 def test_a_failed_inspect_is_feedback_and_the_turn_goes_on(monkeypatch):

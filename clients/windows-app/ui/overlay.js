@@ -73,6 +73,7 @@ function outline(d) {
       return `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1 ${-r} ${r}h${2 * r - w}a${r} ${r} 0 0 1 ${-r} ${-r}v${2 * r - h}a${r} ${r} 0 0 1 ${r} ${-r}`;
     }
     case "ellipse": return `M${x} ${y + h / 2}a${w / 2} ${h / 2} 0 1 1 ${w} 0a${w / 2} ${h / 2} 0 1 1 ${-w} 0`;
+    case "step": return d.points.length < 2 ? "" : outline({ ...d, shape: "box" });
     case "circle": return `M${a[0] - w} ${a[1]}a${w} ${w} 0 1 1 ${2 * w} 0a${w} ${w} 0 1 1 ${-2 * w} 0`;
     case "line": return `M${a.join(" ")}L${b.join(" ")}`;
     case "arrow": return arrow(d.points, d.straight);
@@ -123,17 +124,18 @@ function paint(d) {
     g.append(svg("path", { d: path, class: "stroke draw", pathLength: 1, stroke: color, "stroke-width": d.width || (marker ? 16 : 3.5), "stroke-opacity": marker ? 0.45 : 1 }));
     ink.append(g);
     nodes.push(g);
-    if (d.text) {
+    if (d.text && d.shape !== "step") {
       const r = d.shape === "circle" ? box[2] - box[0] : 0;
       const at = d.shape === "arrow" ? [d.points[0][0] + (d.points[1][0] > d.points[0][0] ? -14 : 14), d.points[0][1] + (d.points[1][1] > d.points[0][1] ? -34 : 8)] : [d.points[0][0] - r, box[1] - r - 32];
       nodes.push(tag(d.text, at[0], at[1] < 4 ? box[3] + r + 6 : at[1], "", color));
     }
-  } else if (d.shape === "step") {
+  }
+  if (d.shape === "step") {
     // Left of the corner, so what it points at stays readable.
     const badge = tag(`${d.n}${d.text ? `  ${d.text}` : ""}`, box[0], box[1] - 13, "badge", color);
     badge.style.left = `${Math.max(4, box[0] - badge.offsetWidth - 4)}px`;
     nodes.push(badge);
-  } else {
+  } else if (!path) {
     nodes.push(tag(d.text, box[0], box[1], { card: "card", text: "plain" }[d.shape] || "", color));
   }
   const o = { id: d.id, keep: d.keep, nodes, box };
