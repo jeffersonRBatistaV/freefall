@@ -326,3 +326,4 @@ details > summary { cursor: pointer; }
 .tiny .stop { height: 34px; }
 .usage.went :is(th, td):nth-child(2) { text-align: right; }
 button.wrong { justify-self: start; align-self: flex-start; }
+.goon { justify-self: start; align-self: flex-start; margin-top: 6px; }

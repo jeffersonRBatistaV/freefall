@@ -446,6 +446,12 @@ class Session:
             self.status = value
             await self.emit("computer.label.updated", label=value)
 
+    @property
+    def ask_s(self) -> int:
+        """How long a question waits. A task that may take an hour is one the
+        user is not watching: a minute's silence used to end it."""
+        return int(min(300, max(60, self.cfg.max_seconds / 4)))
+
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
         try:
@@ -1453,7 +1459,7 @@ class Session:
         await self.label("Waiting for you")
         key = uuid.uuid4().hex
         said = await self.request(
-            key, "confirm.request", 60, confirm_id=key, summary=", ".join(kinds), countdown_s=60, ahead=kinds
+            key, "confirm.request", self.ask_s, confirm_id=key, summary=", ".join(kinds), countdown_s=self.ask_s, ahead=kinds
         )
         if said is True:
             self.permits |= {(t.id, k) for k in kinds}

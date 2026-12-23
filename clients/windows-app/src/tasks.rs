@@ -29,11 +29,13 @@ const KEPT: usize = 2000;
 pub struct Running {
     since: Instant,
     pub used: Used,
+    /// The user took the mouse or keyboard: not the model's failure.
+    pub taken_over: bool,
 }
 
 impl Running {
     pub fn new() -> Self {
-        Self { since: Instant::now(), used: Used::default() }
+        Self { since: Instant::now(), used: Used::default(), taken_over: false }
     }
 
     pub fn add(&mut self, u: &Used) {
@@ -47,7 +49,7 @@ impl Running {
             day,
             model,
             mode,
-            end: end.into(),
+            end: if end == "failed" && self.taken_over { "stopped" } else { end }.into(),
             seconds: self.since.elapsed().as_secs(),
             calls: self.used.calls,
             tokens: self.used.input + self.used.output,
@@ -94,6 +96,9 @@ mod tests {
         for _ in 0..2 {
             add(&path, r.ended("done", "2026-12-23".into(), "m".into(), "drive".into())).unwrap();
         }
+        r.taken_over = true;
+        assert_eq!(r.ended("failed", String::new(), String::new(), String::new()).end, "stopped");
+        assert_eq!(r.ended("done", String::new(), String::new(), String::new()).end, "done");
         mark(&path, true).unwrap();
         let all = load(&path);
         assert_eq!((all.len(), all[0].wrong, all[1].wrong), (2, false, true));

@@ -465,3 +465,33 @@ def test_a_line_refused_before_anything_was_posted_does_not_end_a_background_tas
         assert "to choose from" in recoverable("bad_command: the list did not take that text", mode)
         assert "Click its position" in recoverable("bad_command: element has no press action", mode)
     assert recoverable("bad_command: something new", "background") is None  # fail closed
+
+
+def test_an_error_windows_does_not_explain_is_feedback_not_the_end(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [["press tab"], ['done "saved it"']], seen)
+
+    async def run():
+        async with client("background", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="save the form")
+            await refuse(
+                ws, (await until(ws, "computer.commands"))["cmds"][0], "uia: act: Unspecified error (0x80004005)"
+            )
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "saved it"'
+            assert "look at the screen first" in seen[1][1]
+
+    asyncio.run(run())
+
+
+def test_a_question_waits_longer_in_a_long_task():
+    async def run():
+        async with client("background") as (_ws, s):
+            s.cfg.max_seconds = 120
+            assert s.ask_s == 60
+            s.cfg.max_seconds = 3600
+            assert s.ask_s == 300
+
+    asyncio.run(run())

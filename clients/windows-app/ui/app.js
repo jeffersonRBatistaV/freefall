@@ -278,7 +278,12 @@ function closeLog(how, text) {
     if (!steps.children.length && how !== "bad" && !log.querySelector(".tokens").textContent) log.remove();
   }
   // Only the last one can be marked: that is the one kept last.
-  for (const b of document.querySelectorAll(".wrong")) b.remove();
+  for (const b of document.querySelectorAll(".wrong, .goon")) b.remove();
+  if (log && how === "bad") {
+    const b = el("button", { type: "button", class: "goon" }, t("goOn"));
+    b.addEventListener("click", () => { b.remove(); $("text").value = t("goOnText"); sendText(); });
+    log.after(b);
+  }
   if (log && how === "good" && !REMOTE) {
     const b = el("button", { type: "button", class: "wrong" }, t("wasWrong"));
     b.addEventListener("click", () => invoke("task_wrong", { wrong: true }).then(() => b.replaceWith(el("p", { class: "wrong" }, t("wrongNoted")))).catch(() => {}));
@@ -454,7 +459,7 @@ function handleAgent(e) {
       break;
     case "error":
       notHeard();
-      feed(el("div", { class: "error" }, e.message));
+      feed(el("div", { class: "error" }, whyStopped(e.message)));
       // Refused before it began (nothing heard, no key): nothing to stop.
       if (!running) finish("");
       break;
@@ -527,7 +532,7 @@ function loadChats() {
 function saveFeed() {
   if (!chatId) return;
   const copy = $("feed").cloneNode(true);
-  for (const n of copy.querySelectorAll(".ask, .empty, .hearing, .sending, button.wrong")) n.remove();
+  for (const n of copy.querySelectorAll(".ask, .empty, .hearing, .sending, button.wrong, .goon")) n.remove();
   try { localStorage.setItem("chat:" + chatId, copy.innerHTML); } catch { /* full: keep going */ }
   if (sharing()) invoke("mirror_feed", { id: chatId, html: copy.innerHTML }).catch(() => {});
 }
@@ -611,6 +616,12 @@ function touchChat(text) {
   c.updated = Date.now();
   saveChats();
   renderChatPick();
+}
+
+// The engine's reasons for stopping, in the user's language.
+function whyStopped(m) {
+  const k = [["nobody answered the question", "whyUnanswered"], ["you did not allow a step", "whyDenied"], ["blocked for safety", "whyBlocked"]].find(([s]) => m.includes(s));
+  return k ? t(k[1]) : m;
 }
 
 // ---------- composer ----------

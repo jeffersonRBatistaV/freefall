@@ -231,14 +231,15 @@ class WireGate(SafetyGate):
         approved = await s.request(
             key,
             "confirm.request",
-            60,
+            s.ask_s,
             confirm_id=key,
             cmd_id=s.cmd_id,
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
+            countdown_s=s.ask_s,
             **({"always": {"name": rule["name"], "app": rule["app"]}} if rule else {}),
             **({"rest": True} if kind in permits.LASTS else {}),
         )
+        self.unanswered = approved is None
         if approved is True and kind in permits.LASTS:
             s.permits.add((s.current, kind))
         if rule:
@@ -440,7 +441,14 @@ class WireSink(Executor):
 # What a client's `observed.open` may say an `open` opened (docs/PROTOCOL.md).
 OPEN_KINDS = frozenset({"app", "folder", "url", "draft", "screen"})
 
+# Windows' own accessibility call failed for no reason it gave (live: "uia: act:
+# Unspecified error" ended a whole task).
+UIA_HINT = (
+    "Windows could not do that on this element. It may still have worked: look at the screen first. If nothing "
+    "changed, do it another way: click its position with click X Y, or use the keyboard."
+)
 RECOVERY_HINTS = {
+    "uia": UIA_HINT,
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
     "no_frame_mapping": "the app had just changed. End the turn after open, and act on what the next turn shows.",
@@ -468,6 +476,7 @@ RECOVERY_HINTS = {
 # one) says how far it may have got. One of them used to end the whole task
 # (live: open "Visual Studio Code" where it is not installed).
 DRIVE_RECOVERY_HINTS = {
+    "uia: ": UIA_HINT,
     "open_not_found": RECOVERY_HINTS["open_not_found"]
     + " If the user named an app that is not here, look for one that does the same job, or tell them with say.",
     "open_invalid_url": "that link cannot be opened. Check how it is written.",
@@ -810,8 +819,15 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                why = f": {error[:120]}" if isinstance(error, str) and error else ""
-                self.killswitch.trigger(timing.extra.get("stop_reason") or f"command failed or denied{why}")
+                if isinstance(error, str) and error:
+                    why = f"command failed or denied: {error[:120]}"
+                elif not timing.extra.get("not_confirmed"):
+                    why = "a step was blocked for safety"
+                elif getattr(self.gate, "unanswered", False):
+                    why = "nobody answered the question in time"
+                else:
+                    why = "you did not allow a step"
+                self.killswitch.trigger(timing.extra.get("stop_reason") or why)
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:

@@ -323,6 +323,12 @@ fn measure(app: &AppHandle, event: &Event) {
             shared.taking.lock().unwrap().get_or_insert_with(tasks::Running::new);
             return;
         }
+        Event::Result { error: Some(e), .. } if e.contains("interrupted by the user") => {
+            if let Some(t) = shared.taking.lock().unwrap().as_mut() {
+                t.taken_over = true;
+            }
+            return;
+        }
         Event::Task { state, .. } if state == "done" => "done",
         Event::Task { state, .. } if state == "dismissed" => "stopped",
         Event::Stopped => "stopped",
