@@ -1338,7 +1338,10 @@ impl<T: Transport> Client<T> {
         let via = self.b.input.post(&events, self.cfg.mode, Some(target))?;
         // A space at the end, or text past what the table holds, does not show.
         let long = matches!(&before, Ok(Some(v)) if v.chars().count() >= 200);
-        if text.trim().is_empty() || long {
+        // The same text over itself with Return changes nothing to see: a
+        // spreadsheet's name box, told to go to the cell it is on.
+        let same = text.ends_with('\n') && matches!(&before, Ok(Some(v)) if v == text.trim());
+        if text.trim().is_empty() || long || same {
             return Ok(json!({ "via": via }));
         }
         for ms in [60, 100, 200, 400, 600] {

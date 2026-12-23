@@ -23,6 +23,7 @@ from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
 from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
+from ..capture.ring import shows_after
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
@@ -132,6 +133,7 @@ RETARGET_POLL_S = 0.05
 # cannot change and more turns only repeat the refusal.
 HELD_BACK = " (not run: it already ran last turn and took effect)"
 SCREEN_CHANGE_MAX = 14  # more than this is another page: the list itself says it
+APP_SWITCH_TIMEOUT_S = 10.0  # for the first picture of the app a task moved to
 MAX_NOTES = 200  # of the task, read for the prompt (prompt.kept_notes picks)
 SAME_SCREEN_TURNS = 3
 SAME_SCREEN_LIMIT = 8  # the run is stuck
@@ -736,6 +738,7 @@ class Brain:
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
         self.draw_budget = draw.DrawBudget()
+        self._switched: tuple[float, float | None] | None = None  # moved to another app: when
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
         self._turn_actions: list[str] = []
@@ -1951,6 +1954,9 @@ class Brain:
             else:
                 self._opened = res.opened_app or cmd.args["text"]
             if res.switched_app:
+                self._switched = (res.posted_t or self.clock.now(), res.posted_client_t)
+                if self.elements is not None:
+                    self.elements.latest = None  # the other app's controls
                 self.feedback.append(f"You are now in {res.switched_app}: the screenshot and the elements are from it.")
             elif self.cfg.background and res.opened_kind == "app":
                 # Background never brings an app forward, so the next
@@ -3154,6 +3160,13 @@ class Brain:
         acknowledgement; when the client says when it posted the input and
         when each frame was captured, that frame counts (ring.shows_after)."""
         no_change = False
+        if self._switched is not None:
+            # Live: LibreOffice took over 1.5 s to give its first picture, and
+            # the model was shown the app it had left as the one it was in.
+            (t, client_t), self._switched = self._switched, None
+            await self.ring.wait_for(
+                lambda f: self.killswitch.stopped or shows_after(f, t, client_t), APP_SWITCH_TIMEOUT_S, poll=0.1
+            )
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
             changed = await self.ring.wait_change_after(
                 self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t
