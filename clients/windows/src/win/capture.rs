@@ -375,8 +375,9 @@ mod unseen {
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
-        DeleteObject, GetDC, GetDIBits, HDC, ReleaseDC, SelectObject,
+        DeleteObject, GetDC, GetDIBits, HDC, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ReleaseDC, SelectObject,
     };
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
     use windows::core::BOOL;
 
@@ -390,6 +391,21 @@ mod unseen {
 
     pub fn wanted() -> bool {
         std::env::var("FREEFALL_TEST_UNSEEN_DESKTOP").as_deref() == Ok("1")
+    }
+
+    /// Pixels the app draws per pixel of the screen: 1 when it knows the
+    /// display's scale, 0.8 for an old program on a display at 125%.
+    fn own_scale(h: HWND) -> f64 {
+        let (mut x, mut y) = (0, 0);
+        // SAFETY: plain queries on a window handle; the out pointers are valid.
+        unsafe {
+            let own = GetDpiForWindow(h);
+            let screen = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+            if own == 0 || GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_err() || x == 0 {
+                return 1.0;
+            }
+            own as f64 / x as f64
+        }
     }
 
     /// `rect`: the window's visible bounds, `[x, y, w, h]`.
@@ -427,6 +443,19 @@ mod unseen {
             ReleaseDC(None, screen);
             if !drawn || rows != t {
                 return Err("capture: the window did not draw itself".into());
+            }
+            // An app that does not know the display's scale draws itself small
+            // in the corner; on a screen Windows stretches it.
+            let own = own_scale(h);
+            if own < 1.0 {
+                let small = data.clone();
+                for y in 0..t as usize {
+                    for x in 0..w as usize {
+                        let from = ((y as f64 * own) as usize * w as usize + (x as f64 * own) as usize) * 4;
+                        let to = (y * w as usize + x) * 4;
+                        data[to..to + 4].copy_from_slice(&small[from..from + 4]);
+                    }
+                }
             }
             let img = Bgra::from_rows(w as u32, t as u32, w as usize * 4, &data)?;
             frame::crop(&img, [r.left as f64, r.top as f64], rect)

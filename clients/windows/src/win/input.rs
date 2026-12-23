@@ -377,9 +377,20 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     let _ = ScreenToClient(h, &mut client);
                     CLICKED.store(GetAncestor(h, GA_ROOT).0 as isize, Ordering::Relaxed);
                 }
+                // Posted to an app that Windows stretches (an old program on a
+                // display at 125%), the point is translated by Windows.
                 let at = background::point_lparam(client.x, client.y);
                 if msg == background::WM_MOUSEMOVE && wparam != 0 && button.is_none() {
                     button = Some(ButtonDown::on(h).ok_or("bad_command: this drag follows the real mouse, which Background does not use")?);
+                }
+                // Tk asks Windows whether the button is down instead of reading
+                // the message: a click is nothing to it otherwise.
+                let tk = probe::class_name(h).starts_with("Tk");
+                if tk && wparam != 0 && button.is_none() {
+                    button = ButtonDown::on(h);
+                } else if tk && wparam == 0 && button.is_some() {
+                    taken(h);
+                    button = None;
                 }
                 post(h, msg, wparam, at)?;
                 pressed = (wparam != 0).then_some((h, at));
