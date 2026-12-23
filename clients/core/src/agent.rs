@@ -46,6 +46,8 @@ pub enum Command {
     /// Another chat: its memory, and the brain drops the earlier tasks of
     /// this session (they belong to the chat before).
     MemoryReset(String),
+    /// End Live mode; the session stays open.
+    LiveStop,
     /// Close the session.
     Quit,
 }
@@ -98,7 +100,15 @@ pub enum Event {
         countdown_s: f64,
         /// The button and app "always allow" would cover, if it may.
         always: Option<(String, String)>,
+        /// Asked before the task starts: the kinds of step it will need
+        /// (`send`, `delete`, `login`, `close`). Empty: one step.
+        ahead: Vec<String>,
+        /// A yes covers the next steps of this kind until the task ends.
+        rest: bool,
     },
+    /// Live mode came on (the microphone may open now), or is off; `error`
+    /// says why when nobody turned it off.
+    Live { on: bool, error: Option<String> },
     /// A task changed (`active`, `done`, `stopped` ...).
     Task { state: String, title: String },
     /// An error the brain reported.
@@ -124,6 +134,9 @@ pub struct Setup {
     /// Sent as `memory.set` once the session is open (see [`Command::Memory`]).
     /// The brain keeps follow-ups within the session only while it is set.
     pub memory: String,
+    /// Start Live mode with this model (`gemini-live:...`) once the session is
+    /// open. Its company is named in the consent question like the others.
+    pub live: Option<String>,
 }
 
 /// How often a frame goes while a task runs (the command line uses the same).
@@ -192,6 +205,11 @@ fn serve_on<T: Transport>(
     let created = c.start(Duration::from_secs(10))?;
     let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
     recipients.extend(disclosure::brain_recipient(&setup.brain_url));
+    if let Some(to) = setup.live.as_deref().and_then(|l| disclosure::recipient(l, &disclosure::env_base_url))
+        && !recipients.contains(&to)
+    {
+        recipients.push(to);
+    }
     emit(Event::Connected {
         brain: created.brain.clone(),
         provider: created.provider.clone(),
@@ -207,6 +225,12 @@ fn serve_on<T: Transport>(
     session.always = setup.share_for_tools;
     if !setup.memory.trim().is_empty() {
         session.c.set_memory(&setup.memory)?;
+    }
+    if let Some(provider) = &setup.live {
+        // The model starts with a picture of the screen, not with nothing.
+        session.c.capture_once()?;
+        session.last_frame = Some(Instant::now());
+        session.c.start_live(provider)?;
     }
     for cmd in held {
         session.command(cmd, emit)?;
@@ -296,6 +320,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Stop => "stop",
         Command::Confirm { .. } => "a confirmation",
         Command::Memory(_) | Command::MemoryReset(_) => "memory",
+        Command::LiveStop => "Live off",
         Command::Quit => "quit",
     }
 }
@@ -305,6 +330,8 @@ struct Session<T: Transport> {
     c: Client<T>,
     /// A task is running (or a request was just sent): frames go.
     busy: bool,
+    /// Live mode is on: the model watches the screen until it ends.
+    live: bool,
     /// Share the screen between tasks too (Setup::share_for_tools).
     always: bool,
     warm_until: Option<Instant>,
@@ -322,6 +349,7 @@ impl<T: Transport> Session<T> {
         Session {
             c,
             busy: false,
+            live: false,
             always: false,
             warm_until: None,
             last_frame: None,
@@ -406,6 +434,10 @@ impl<T: Transport> Session<T> {
                     emit(Event::Log { line: e });
                 }
             }
+            Command::LiveStop => {
+                self.live = false;
+                self.c.stop_live()?;
+            }
             Command::Consent(_) => {}
             Command::Quit => unreachable!("handled by serve"),
         }
@@ -427,6 +459,12 @@ impl<T: Transport> Session<T> {
                 text: t.text,
                 last: t.is_final == Some(true),
             }),
+            // What the live model answered, once it finished saying it.
+            BrainEvent::Transcript(t) if t.is_final == Some(true) => emit(Event::Say { text: t.text }),
+            BrainEvent::Live(l) => {
+                self.live = l.on;
+                emit(Event::Live { on: l.on, error: l.error });
+            }
             BrainEvent::Say(s) => emit(Event::Say { text: s.text }),
             BrainEvent::Commands(cmds) => {
                 for w in cmds.cmds {
@@ -485,6 +523,8 @@ impl<T: Transport> Session<T> {
                     summary: r.summary.clone(),
                     countdown_s: r.countdown_s,
                     always: r.always.as_ref().map(|a| (a.name.clone(), a.app.clone())),
+                    ahead: r.ahead.clone().unwrap_or_default(),
+                    rest: r.rest == Some(true),
                 });
             }
         }
@@ -494,6 +534,10 @@ impl<T: Transport> Session<T> {
         }
         if self.c.stopped() && !self.was_stopped {
             self.was_stopped = true;
+            // The brain ends Live on Esc twice; the screen stops going now.
+            if std::mem::take(&mut self.live) {
+                emit(Event::Live { on: false, error: None });
+            }
             self.idle();
             emit(Event::Stopped);
         }
@@ -503,7 +547,7 @@ impl<T: Transport> Session<T> {
     /// screen is shared for tools.
     fn capture(&mut self, emit: &mut impl FnMut(Event)) -> Result<(), String> {
         let warm = self.warm_until.is_some_and(|t| Instant::now() < t);
-        if !(self.always || self.busy || warm) || self.c.stopped() {
+        if !(self.always || self.live || self.busy || warm) || self.c.stopped() {
             return Ok(());
         }
         if self.c.results.len() != self.results_at_frame {
@@ -547,6 +591,8 @@ mod tests {
             summary: "send".into(),
             countdown_s: 10.0,
             always: None,
+            ahead: Vec::new(),
+            rest: false,
         })
         .unwrap();
         assert_eq!(v["kind"], "confirm");

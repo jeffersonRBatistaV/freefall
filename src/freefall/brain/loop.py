@@ -85,7 +85,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from .prompt import build_context, may_draw, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -135,6 +135,7 @@ RETARGET_POLL_S = 0.05
 HELD_BACK = " (not run: it already ran last turn and took effect)"
 SCREEN_CHANGE_MAX = 14  # more than this is another page: the list itself says it
 APP_SWITCH_TIMEOUT_S = 10.0  # for the first picture of the app a task moved to
+INSPECT_MAX_SHARE = 0.5  # of the screen: a larger zoom shows nothing the screenshot does not
 MAX_NOTES = 200  # of the task, read for the prompt (prompt.kept_notes picks)
 SAME_SCREEN_TURNS = 3
 FEW_ELEMENTS = 8  # an app that draws its own controls lists its window buttons and no more
@@ -2228,6 +2229,14 @@ class Brain:
             self.feedback.append("inspect failed: region outside the screenshot")
             return
         box = (left, top, right, bottom)
+        if (right - left) * (bottom - top) > INSPECT_MAX_SHARE * frame.width * frame.height:
+            # Live: most turns asked for the whole screen again, a second
+            # picture as large as the one every turn brings anyway.
+            self.feedback.append(
+                "inspect skipped: that region is most of the screen, and this turn's screenshot already shows it. "
+                "Act on it; inspect only a small region."
+            )
+            return
         try:
             img = Image.open(BytesIO(frame.jpeg))
             crop = img.crop(box)
@@ -2421,7 +2430,7 @@ class Brain:
             hints=self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space) if table else None,
+            elements=table.lines(self.space, lean=True) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
@@ -2450,6 +2459,7 @@ class Brain:
             files=self.files is not None,
             folders=self.folders is not None,
             draw=self.cfg.draw,
+            drawing=may_draw(self.task, self.cfg.language),
             draw_visible=self.cfg.draw_visible,
         )
         messages = [Message("system", prompt), Message("user", context)]

@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "open.apps"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "open.apps", "confirm.ahead"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "secure_field"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "launch"],
   "x-draw": {
@@ -462,9 +462,13 @@
         "countdown_s": {"type": "number"},
         "always": {"type": "object", "required": ["name", "app"], "additionalProperties": false,
                    "description": "Only when the app gave the brain a learn_dir: this step may be allowed from now on (a named send button in one app that is not a browser). The user answers it with always in confirm.reply.",
-                   "properties": {"name": {"type": "string"}, "app": {"type": "string"}}}
+                   "properties": {"name": {"type": "string"}, "app": {"type": "string"}}},
+        "ahead": {"type": "array", "items": {"enum": ["send", "delete", "login", "close"]},
+                  "description": "Asked once before a task of the user's starts: the kinds of step its request says it will need. A yes covers them until the task ends; after a no each step asks on its own."},
+        "rest": {"type": "boolean", "description": "A yes also covers the next steps of this kind until the task ends."}
       },
-      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}]
+      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60},
+                   {"confirm_id": "0005", "summary": "send, login", "countdown_s": 60, "ahead": ["send", "login"]}]
     },
     "InkDraw": {
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",

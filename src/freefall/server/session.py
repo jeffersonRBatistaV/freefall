@@ -26,7 +26,16 @@ from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
-from ..brain.prompt import BACKGROUND_HINT, LONG_TASK_HINT, LONG_TASK_TURNS, plain_note
+from ..brain.prompt import (
+    BACKGROUND_HINT,
+    LONG_TASK_HINT,
+    LONG_TASK_TURNS,
+    WEB_BAR,
+    WEB_HINT,
+    WEB_OPEN,
+    WINDOWS_BACKGROUND_HINT,
+    plain_note,
+)
 from ..commands import PIXELS
 from ..config import split_spec
 from .. import learned
@@ -46,7 +55,7 @@ from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
-from . import routines
+from . import permits, routines
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -392,6 +401,7 @@ class Session:
         self.learned = learned.Learned(cfg.learn_dir) if getattr(cfg, "learn_dir", "").strip() else None
         self.lessons = set()  # skills being written, after their task ended
         self.always = set()  # confirmations answered "always allow"
+        self.permits = set()  # (task id, kind): what the user allowed for a whole task (permits.py)
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
@@ -1139,6 +1149,16 @@ class Session:
             b.hints.append(BACKGROUND_HINT)
         if planning and self.mode in ("background", "drive") and cfg.turns_for(self.mode) >= LONG_TASK_TURNS:
             b.hints.append(LONG_TASK_HINT)
+        if planning and self.mode in ("background", "drive", "dry-run"):
+            front = self.state.get("frontmost_app")
+            windows = resolve_platform(self.platform) == "windows"
+            if windows and self.mode == "background" and not self.local:
+                b.hints.append(WINDOWS_BACKGROUND_HINT)
+            if self.target_app:
+                if instant.is_browser(self.target_app):
+                    b.hints.append(WEB_HINT.format(how=WEB_OPEN if windows and b.cfg.can_open else WEB_BAR))
+            elif b.cfg.can_open or instant.is_browser(front if isinstance(front, str) else None):
+                b.hints.append(WEB_HINT.format(how=WEB_OPEN if b.cfg.can_open else WEB_BAR))
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []
@@ -1416,6 +1436,28 @@ class Session:
             self.fresh_after = None
             return
 
+    async def ask_ahead(self, t):
+        """Before a task of the user's starts: one question for everything its
+        request says it will need, instead of one in the middle of each step."""
+        self.permits = {p for p in self.permits if p[0] == t.id}
+        if t.id not in self.user_tasks or self.mode not in ("background", "drive"):
+            return
+        kinds = permits.foreseen(t.title)
+        if not self.confirmations:
+            # Only a password asks then, and the user already said to sign in.
+            self.permits |= {(t.id, k) for k in kinds if k == "login"}
+            return
+        kinds = [k for k in kinds if (t.id, k) not in self.permits]
+        if not kinds or "confirm.ahead" not in self.capabilities:
+            return
+        await self.label("Waiting for you")
+        key = uuid.uuid4().hex
+        said = await self.request(
+            key, "confirm.request", 60, confirm_id=key, summary=", ".join(kinds), countdown_s=60, ahead=kinds
+        )
+        if said is True:
+            self.permits |= {(t.id, k) for k in kinds}
+
     async def _cancelled_job(self, t):
         # Closing Live can cancel a job through its delegate watcher.
         # Explicit Stop and session shutdown already finish it in stop().
@@ -1432,6 +1474,7 @@ class Session:
         candidate = None
         try:
             await self.publish_tasks()
+            await self.ask_ahead(t)
             await self.label("Thinking")
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(allow_held=True)

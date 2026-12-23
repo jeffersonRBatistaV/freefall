@@ -19,10 +19,11 @@ from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from .. import learned
+from . import permits
 from ..providers.base import Message
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside, command_element, element_dialog, element_name, element_role
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside, command_element, element_dialog, element_name, element_role
 from ..tasks.routines import Recording
 
 
@@ -192,10 +193,26 @@ class WireGate(SafetyGate):
             cmd.verb, el, element_name(el), element_role(el), element_dialog(el), app, verdict.force
         )
 
+    def users_task(self):
+        """A task the user started, not an MCP client's or a model's."""
+        s = self.s
+        return getattr(s, "current", None) is not None and s.current in s.user_tasks
+
+    def ordered_verdict(self, cmd, v):
+        v = super().ordered_verdict(cmd, v)
+        if v.action == "confirm" and not self.confirmations and self.users_task() and permits.needless(cmd, v):
+            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
+        return v
+
     async def ask(self, cmd, verdict):
         s = self.s
         rule = self.always_rule(cmd, verdict)
         if rule and s.learned.allowed(rule):
+            return True
+        # A yes covers the next steps of its kind until this task ends.
+        lasts = self.users_task() and "confirm.ahead" in s.capabilities
+        kind = permits.kind(cmd, verdict) if lasts else ""
+        if kind and (s.current, kind) in s.permits:
             return True
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
@@ -220,7 +237,10 @@ class WireGate(SafetyGate):
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
             **({"always": {"name": rule["name"], "app": rule["app"]}} if rule else {}),
+            **({"rest": True} if kind in permits.LASTS else {}),
         )
+        if approved is True and kind in permits.LASTS:
+            s.permits.add((s.current, kind))
         if rule:
             always = key in s.always
             s.always.discard(key)

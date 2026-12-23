@@ -4,12 +4,20 @@ const { listen } = window.__TAURI__.event;
 const at = (id) => document.getElementById(id);
 let count = 0;
 
+// The panel notes when the order was given; it ticks here while in sight.
+setInterval(() => {
+  if (document.hidden) return;
+  const s = Math.max(0, Math.floor((Date.now() - Number(localStorage.getItem("since"))) / 1000));
+  at("bar-time").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}, 500);
+
+const told = new Set();
 function show() { at("bar-count").textContent = count === 0 ? "" : count === 1 ? t("oneStep") : t("nSteps", { n: count }); }
 
 listen("agent", ({ payload: e }) => {
   LANG = localStorage.getItem("lang") || "en";
-  if (e.kind === "planned") { count++; at("bar-now").textContent = inWords(e.line); show(); }
-  if ((e.kind === "task" && e.state !== "active") || e.kind === "stopped" || e.kind === "ended") count = 0;
+  if (e.kind === "planned") { if (!told.has(e.cmd_id)) count++; told.add(e.cmd_id); at("bar-now").textContent = inWords(e.line); show(); }
+  if ((e.kind === "task" && e.state !== "active") || e.kind === "stopped" || e.kind === "ended") { count = 0; told.clear(); }
 });
 // About to show. In Drive the real mouse is the task's, and passes through
 // the bar: there is no button to press, so the keys are named instead.

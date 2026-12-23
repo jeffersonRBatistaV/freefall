@@ -59,8 +59,17 @@ struct Shared {
     /// Open while hands-free talking is on.
     #[cfg(windows)]
     hands: Mutex<Option<freefall_windows::win::mic::Mic>>,
+    /// Live mode's microphone; open only while the model listens.
+    #[cfg(windows)]
+    live: Mutex<Option<freefall_windows::win::mic::Mic>>,
+    /// The user turned Live on, and it has not ended.
+    live_on: std::sync::atomic::AtomicBool,
+    /// When Live last heard or did something: left alone, it turns itself off.
+    live_used: Mutex<Option<std::time::Instant>>,
     /// Freefall is reading a reply aloud: it must not hear itself.
     deaf: std::sync::atomic::AtomicBool,
+    /// Counts the sessions opened.
+    serial: std::sync::atomic::AtomicU64,
     /// A session is being opened or replaced (one at a time).
     opening: Mutex<()>,
     /// Earlier requests (memory.rs), newest last.
@@ -185,6 +194,8 @@ fn restart(app: AppHandle) {
 fn close_session(shared: &Shared) {
     #[cfg(windows)]
     shared.mic.lock().unwrap().take();
+    #[cfg(windows)]
+    shared.live.lock().unwrap().take();
     if let Some((tx, ..)) = shared.session.lock().unwrap().take() {
         let _ = tx.send(Command::Quit);
     }
@@ -217,9 +228,21 @@ fn open_session(app: &AppHandle) {
         share_for_tools: s.share_for_tools,
         confirmations: s.ask_before_risky,
         memory: memory_text(&shared, &s),
+        live: shared.live_on.load(std::sync::atomic::Ordering::SeqCst).then(|| s.live_provider.clone()),
     };
     let handle = app.clone();
-    let tx = winapp::open_session(spec, Box::new(move |event| forward(&handle, event)));
+    let serial = shared.serial.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let tx = winapp::open_session(
+        spec,
+        Box::new(move |event| {
+            // The end of a session already replaced must not close the new
+            // one, nor its Live.
+            let newest = handle.state::<Shared>().serial.load(std::sync::atomic::Ordering::SeqCst) == serial;
+            if newest || !matches!(event, Event::Ended { .. } | Event::Live { .. }) {
+                forward(&handle, event);
+            }
+        }),
+    );
     *shared.session.lock().unwrap() = Some((tx, mode, private));
 }
 
@@ -289,6 +312,13 @@ fn track(app: &AppHandle, event: &Event) {
     }
 }
 
+/// The panel stays over the other windows, except while a task works in them.
+fn on_top(app: &AppHandle, on: bool) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_always_on_top(on);
+    }
+}
+
 /// One session event: to the panel, and the companion's part to the overlay.
 fn forward(app: &AppHandle, event: Event) {
     #[cfg(debug_assertions)]
@@ -314,18 +344,25 @@ fn forward(app: &AppHandle, event: Event) {
         Event::Planned { x: Some(x), y: Some(y), line, .. } => companion(app, Some((*x, *y)), line),
         Event::Draw { drawing } => draw(app, drawing),
         Event::Heard { text, .. } => caption(app, text),
-        Event::Task { state, .. } if state != "active" => {
+        Event::Task { state, .. } if state == "active" => on_top(app, false),
+        Event::Task { .. } => {
             companion(app, None, "");
+            on_top(app, true);
             come_back(app);
         }
         Event::Stopped | Event::Ended { .. } => {
             let _ = app.emit_to("overlay", "draw", Drawing { shape: "clear".into(), ..Default::default() });
             companion(app, None, "");
+            on_top(app, true);
             come_back(app);
         }
-        Event::Confirm { .. } | Event::ConsentNeeded { .. } => come_back(app),
+        Event::Confirm { .. } | Event::ConsentNeeded { .. } => {
+            on_top(app, true);
+            come_back(app);
+        }
         _ => {}
     }
+    live_follow(app, &event);
     // Stop (Esc twice) closes the microphone too.
     #[cfg(windows)]
     if matches!(event, Event::Stopped) && app.state::<Shared>().hands.lock().unwrap().is_some() {
@@ -522,6 +559,7 @@ fn save_settings(app: AppHandle, state: State, settings: Settings, keys: BTreeMa
         || old.stt != settings.stt
         || old.stt_language != settings.stt_language
         || old.live_words != settings.live_words
+        || old.live_provider != settings.live_provider
         || old.learn != settings.learn
         || keys.values().any(|v| !v.trim().is_empty());
     if model_changed || state.brain.lock().unwrap().is_none() {
@@ -1063,7 +1101,10 @@ fn push_to_talk(app: &AppHandle, down: bool) -> Result<(), String> {
     use freefall_windows::win::mic::Mic;
     let shared = app.state::<Shared>();
     if down {
-        if shared.mic.lock().unwrap().is_some() || shared.hands.lock().unwrap().is_some() {
+        if shared.mic.lock().unwrap().is_some()
+            || shared.hands.lock().unwrap().is_some()
+            || shared.live_on.load(std::sync::atomic::Ordering::SeqCst)
+        {
             return Ok(()); // key repeat, or it hears already
         }
         if shared.settings.lock().unwrap().stt.trim().is_empty() {
@@ -1093,6 +1134,114 @@ fn push_to_talk(app: &AppHandle, down: bool) -> Result<(), String> {
         send(&shared, Command::AudioEnd(pointer()))?;
     }
     Ok(())
+}
+
+/// Live left alone this long turns itself off: it is paid by the minute.
+const LIVE_IDLE: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// Live mode on or off. On opens a new session, so the consent question can
+/// name the live model's company before anything goes to it; the microphone
+/// opens once the model listens (live_follow).
+#[tauri::command]
+fn live_mode(app: AppHandle, on: bool) -> Result<(), String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let shared = app.state::<Shared>();
+    if !on {
+        if shared.live_on.load(SeqCst) {
+            let _ = send(&shared, Command::LiveStop);
+            live_end(&app, None);
+        }
+        return Ok(());
+    }
+    if shared.live_on.swap(true, SeqCst) {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        let _ = hands_free(app.clone(), false);
+        shared.mic.lock().unwrap().take();
+    }
+    let _ = app.emit_to("main", "live", serde_json::json!({ "state": "starting" }));
+    std::thread::spawn(move || open_session(&app));
+    Ok(())
+}
+
+/// Live is over: microphone closed, panel back, the switch off.
+fn live_end(app: &AppHandle, error: Option<&str>) {
+    let shared = app.state::<Shared>();
+    if !shared.live_on.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let mic = shared.live.lock().unwrap().take();
+        // Not here: this may run on the microphone's own thread.
+        std::thread::spawn(move || drop(mic));
+    }
+    companion(app, None, "");
+    come_back(app);
+    let _ = app.emit_to("main", "live", serde_json::json!({ "state": "off", "error": error }));
+}
+
+/// What a session event means for Live.
+fn live_follow(app: &AppHandle, event: &Event) {
+    let shared = app.state::<Shared>();
+    if !shared.live_on.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    match event {
+        Event::Live { on: true, .. } => {
+            *shared.live_used.lock().unwrap() = Some(std::time::Instant::now());
+            if let Err(e) = live_listen(app) {
+                let _ = send(&shared, Command::LiveStop);
+                live_end(app, Some(&e));
+                return;
+            }
+            let _ = app.emit_to("main", "live", serde_json::json!({ "state": "on" }));
+            step_aside(app);
+        }
+        Event::Live { on: false, error } => live_end(app, error.as_deref()),
+        Event::Ended { reason } => live_end(app, reason.as_deref()),
+        Event::Heard { .. } | Event::Planned { .. } | Event::Say { .. } => {
+            *shared.live_used.lock().unwrap() = Some(std::time::Instant::now());
+        }
+        _ => {}
+    }
+}
+
+#[cfg(windows)]
+fn live_listen(app: &AppHandle) -> Result<(), String> {
+    // A test copy never opens the real microphone.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("FREEFALL_TEST_NO_MIC").is_some() {
+        return Ok(());
+    }
+    let shared = app.state::<Shared>();
+    let tx = match shared.session.lock().unwrap().as_ref() {
+        Some((tx, ..)) => tx.clone(),
+        None => return Err("no session".into()),
+    };
+    let handle = app.clone();
+    let mic = freefall_windows::win::mic::Mic::start(Box::new(move |mut pcm| {
+        let shared = handle.state::<Shared>();
+        // Its own voice reading a reply is no request: silence instead.
+        if shared.deaf.load(std::sync::atomic::Ordering::SeqCst) {
+            pcm.fill(0);
+        }
+        let _ = tx.send(Command::Audio(pcm));
+        let idle = shared.live_used.lock().unwrap().is_some_and(|t| t.elapsed() > LIVE_IDLE);
+        if idle && shared.live_on.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = tx.send(Command::LiveStop);
+            live_end(&handle, Some("idle"));
+        }
+    }))?;
+    *shared.live.lock().unwrap() = Some(mic);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn live_listen(_: &AppHandle) -> Result<(), String> {
+    Err("Live mode is Windows only".into())
 }
 
 /// Hands-free: the microphone stays open and each thing said is sent when
@@ -1363,6 +1512,7 @@ fn main() {
             set_chat,
             forget_chat,
             hands_free,
+            live_mode,
             speaking,
             clone::clone_look,
             clone::clone_start,

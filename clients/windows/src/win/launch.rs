@@ -1,15 +1,17 @@
 //! `open "name"` on Windows: an app from the Start menu's list, one of the
 //! user's folders, a web page or a mail draft. Nothing is opened by path and
-//! no arguments are passed.
+//! no arguments are passed, but for a checked web address to the browser a
+//! Private session is bound to.
 
 use freefall_client_core::backend::{Launcher, Opened};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, SIGDN, SIGDN_NORMALDISPLAY,
     SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsIconic, SW_RESTORE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_RESTORE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -113,7 +115,54 @@ fn switch_to(name: &str) -> bool {
     false
 }
 
+/// Browsers bring themselves forward for a new tab. Put the user's window back
+/// in front, for as long as the browser may still do it.
+fn keep_in_front(before: HWND, browser: u32) {
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // SAFETY: plain window queries; a stale handle fails.
+        unsafe {
+            let now = GetForegroundWindow();
+            let mut pid = 0;
+            GetWindowThreadProcessId(now, Some(&mut pid));
+            if now != before && pid == browser {
+                let _ = SetForegroundWindow(before);
+                return;
+            }
+        }
+    }
+}
+
 impl Launcher for WinLauncher {
+    fn open_in(
+        &mut self,
+        browser: freefall_client_core::privacy::TargetBinding,
+        url: &str,
+        forward: bool,
+    ) -> Result<Opened, String> {
+        if launch_names::link(url)? != Some("url") {
+            return Err("open_invalid_url".into());
+        }
+        let exe = probe::image_path(browser.pid).ok_or("off_target_app")?;
+        // SAFETY: plain window queries.
+        let (before, owner) = unsafe {
+            let w = GetForegroundWindow();
+            let mut pid = 0;
+            GetWindowThreadProcessId(w, Some(&mut pid));
+            (w, pid)
+        };
+        // `link` let no space, quote or control character through, and it
+        // starts with http: the browser cannot read it as a switch.
+        // The same profile as the bound window, or the page would open in
+        // another one, that this task cannot see.
+        let profile = probe::command_line(browser.pid).map(|c| launch_names::profile_switches(&c)).unwrap_or_default();
+        std::process::Command::new(exe).args(profile).arg(url).spawn().map_err(|e| format!("open_not_found: {e}"))?;
+        if !forward && !before.is_invalid() && owner != browser.pid {
+            keep_in_front(before, browser.pid);
+        }
+        Ok(Opened { kind: "url", app: None })
+    }
+
     fn find(&mut self, name: &str) -> Result<freefall_client_core::privacy::TargetBinding, String> {
         super::find_target(name)
     }

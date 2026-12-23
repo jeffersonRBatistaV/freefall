@@ -28,6 +28,7 @@ from .commands import element_name, element_role, quote
 # Password field roles (macOS AXSecureTextField; "password" from the Windows
 # and Linux clients; AT-SPI's own name, password text).
 SECURE_ROLES = {"AXSecureTextField", "password text", "password"}
+PASSIVE_ROLES = frozenset({"text", "image", "row", "group"})
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
@@ -121,14 +122,21 @@ class ElementTable:
                 out.add(s + (" (disabled)" if el.get("enabled") is False else ""))
         return frozenset(out)
 
-    def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS) -> list[str]:
+    def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS, lean: bool = False) -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`.
 
         The point is the element's centre in the coordinate space the model
         writes (pixels or the 0-1000 grid), so it can match ids to the image.
         """
         out = []
+        named: set[str] = set()
         for n, el in list(self.elements.items())[:limit]:
+            # Nothing to read or press, or what a control above already says.
+            if lean and element_role(el) in PASSIVE_ROLES and not el.get("value"):
+                said = element_name(el)
+                if not said or said in named:
+                    continue
+            named.add(element_name(el) or "")
             cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
             if space == "norm1000":
                 cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))

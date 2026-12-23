@@ -104,6 +104,24 @@ pub fn link(name: &str) -> Result<Option<&'static str>, String> {
     }
 }
 
+/// The switches that name a browser's profile, out of its command line.
+pub fn profile_switches(command_line: &str) -> Vec<String> {
+    let (mut out, mut word, mut quoted) = (Vec::new(), String::new(), false);
+    for c in command_line.chars().chain([' ']) {
+        match c {
+            '"' => quoted = !quoted,
+            ' ' | '\t' if !quoted => {
+                let word = std::mem::take(&mut word);
+                if word.starts_with("--user-data-dir=") || word.starts_with("--profile-directory=") {
+                    out.push(word);
+                }
+            }
+            c => word.push(c),
+        }
+    }
+    out
+}
+
 /// The user's own folders by name, in English and Spanish.
 pub fn folder(name: &str) -> Option<&'static str> {
     Some(match plain(name).as_str() {
@@ -122,6 +140,15 @@ pub fn folder(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_opens_in_the_profile_of_the_window_in_use() {
+        assert_eq!(
+            profile_switches(r#""C:\Program Files\B\b.exe" --flag "--user-data-dir=C:\My Data" --profile-directory="Profile 2" x"#),
+            [r"--user-data-dir=C:\My Data", "--profile-directory=Profile 2"]
+        );
+        assert!(profile_switches(r#""C:\b.exe" --type=renderer"#).is_empty());
+    }
 
     fn apps() -> Vec<App> {
         [

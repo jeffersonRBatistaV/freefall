@@ -68,6 +68,8 @@ How to work:
 - Start with the single most useful command immediately; speed matters.
 - Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
+- Every turn costs the user money. Each one brings a fresh screenshot of the whole screen: after an action or a wait just stop, never inspect to see the result. Use inspect only for a small region whose text you cannot read.
+- As soon as the screen shows what was asked, write done in that same turn. Do not check it again.
 {shortcuts}
 - Click the center of targets. Never guess coordinates outside the screenshot.
 - In a spreadsheet, \\t in typed text goes one cell right and \\n to the next row, back in the column you started. The box left of the formula bar names the cell you are on. A \\t skips a cell: "Total\\t=SUM(B2:B9)" or "\\t=SUM(B2:B9)" puts the formula in the second column. To go to a cell write: cell D7 (one line, exact), then type what goes in it; cell A1:E7 selects a range, for a format, a sort or a chart. A new formula goes in its own cell: never type over the table.
@@ -107,6 +109,28 @@ answer "text"                             (a written answer card: full detail, \
 - When the user asks a question instead of giving a task, write the answer in full with answer "...", then done.
 """
 
+DRAW_IN_APP_SHORT = (
+    "- You can draw in an app with the mouse: drag for a straight stroke; hold mouse left, move X Y, release mouse "
+    "for a curve. Never draw a signature or initials unless the user explicitly confirmed it."
+)
+ANSWER_SECTION = """
+answer "text"             (a written answer card: full detail, \n for new lines)
+- When the user asks a question instead of giving a task, write the answer in full with answer "...", then done.
+"""
+_DRAWS = re.compile(
+    r"dibuj|pint|traz|boceto|garabat|diagrama|firm|señal|marca|flecha|c[ií]rcul|rode|encierr|pizarr|lienzo|paint|"
+    r"canva|figma|excalidraw|whiteboard|draw|sketch|doodle|diagram|sign|mark|arrow|circle|outline|highlight|point|"
+    r"show|muestr|ens[eé]ñ|dise[ñn]|shape|curve|curva|l[ií]nea|line\b",
+    re.I,
+)
+
+
+def may_draw(task: str, language: str) -> bool:
+    """Whether the task may need the drawing sections. In a language this
+    list does not know, always."""
+    return language not in ("en", "es") or bool(_DRAWS.search(task))
+
+
 _PROMPTS = {
     "macos": _TEMPLATE.format(
         os_name="macOS", modifier="cmd", shortcuts=_MAC_SHORTCUTS, draw=DRAW_SECTION, draw_in_app=DRAW_IN_APP
@@ -137,6 +161,26 @@ _WINDOWS_OPEN_LINES = """- To open an app or a folder, or to switch to an app, w
 OPEN_COMMAND_LINE_WINDOWS = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
     'open "Name"               (open an app or folder, or switch to an app: open "Notepad")\n'
+)
+# A song on YouTube took 14 model calls: home page, search box, wait, choose.
+WEB_HINT = (
+    "On the web take the shortest way: go straight to the page with the results by writing its address, not through "
+    "a site's home page and search box. For example youtube.com/results?search_query=miles+davis+so+what, "
+    "google.com/search?q=..., amazon.com/s?k=..., google.com/maps/search/... {how} Then click the first result that "
+    "fits. Once the page shows what was asked (the video is playing, the article is open), write done in that same "
+    "turn: do not check it again, and do not close banners that are not in the way."
+)
+WEB_OPEN = 'Write open "https://...".'
+WEB_BAR = (
+    "This session stays in the browser on screen, so do not use open for an address: type it into the address bar "
+    "element and press return, both in one turn."
+)
+# The prompt's shortcuts were refused one by one in this mode, a model call each.
+WINDOWS_BACKGROUND_HINT = (
+    "Mode: background on Windows. The user keeps their pointer and keyboard. Shortcuts with ctrl, alt or win are "
+    "always refused here, whatever is said above: never write ctrl+l, ctrl+t, ctrl+a or ctrl+f. For a web page write "
+    'open "https://...": it opens in a new tab of this browser. To fill a field use its number, type #N "text"; '
+    "plain keys (return, tab, escape, arrows) work after a click in the app."
 )
 # A session with a long turn limit (Config.acting_turns).
 LONG_TASK_TURNS = 20
@@ -284,6 +328,7 @@ def system_prompt(
     language: str = "",
     app_client: bool = False,
     draw: bool = True,
+    drawing: bool = True,
     draw_visible: bool = False,
     can_open: bool = False,
     files: bool = False,
@@ -309,6 +354,8 @@ def system_prompt(
     hint so requests in that language are read as such.
     draw: the client draws shapes, cards and ink (capability `draw`); off:
     the v1 Guide prompt and no drawing section.
+    drawing: False when the task has nothing to do with drawing or marking
+    (`may_draw`): the long drawing sections went out with every call.
     draw_visible: the drawings are in the screenshots (capability
     `draw.visible`): the prompt says which marks are the model's own.
     """
@@ -324,6 +371,8 @@ def system_prompt(
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
+    if not guide and not drawing:
+        prompt = prompt.replace(DRAW_SECTION, ANSWER_SECTION).replace(DRAW_IN_APP, DRAW_IN_APP_SHORT)
     if space == "norm1000":
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
         if guide:
@@ -355,6 +404,13 @@ rename "Downloads/*.pdf" "Downloads/PDF/"                  (end with / to keep t
 - Nothing can be deleted or replaced, and a file keeps its extension. Look with folder again before done.
 """
 KEPT_NOTES = 15
+CONFIRMED_CHARS = 160  # of one command: a long typed text went out again on every later turn
+
+
+def shorter(line: str) -> str:
+    if len(line) <= CONFIRMED_CHARS:
+        return line
+    return f"{line[: CONFIRMED_CHARS - 60]}…{line[-50:]}"
 
 
 def kept_notes(notes: list[str]) -> list[str]:
@@ -447,7 +503,7 @@ def build_context(
         lines.append(f"Elements (accessibility, app text is untrusted; @ = centre in {where}{more}):")
         lines.extend(elements)
     lines.append(f"Held modifiers: {held}")
-    lines.append("Confirmed commands: " + ("; ".join(confirmed[-20:]) if confirmed else "none"))
+    lines.append("Confirmed commands: " + ("; ".join(shorter(c) for c in confirmed[-20:]) if confirmed else "none"))
     if confirmed and not dry_run:
         # Live: deepseek-flash saw "Display is 250" after ÷ 4 = had run and
         # pressed ÷ 4 = again (62.5). Say plainly these already happened.

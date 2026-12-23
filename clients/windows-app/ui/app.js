@@ -36,6 +36,7 @@ let opened = false;       // the user opened the panel from the bar: it stays
 let stepItems = {};       // cmd_id -> <li>
 let talking = false;
 let handsFree = false;    // the microphone stays open between requests
+let live = "off";         // Live mode: "off", "starting" or "on"
 
 // ---------- helpers ----------
 
@@ -99,8 +100,9 @@ function renderMain() {
   $("scope").classList.toggle("driving", s.mode === "drive");
   $("scope").title = t(NOTES[s.mode] || "noteDryrun");
   $("hint").textContent = s.stt ? t("hint", { key: s.shortcut.replace("Control", "Ctrl") }) : t("hintNoVoice");
-  $("talk").disabled = !s.stt || handsFree;
-  $("hands").disabled = !s.stt;
+  $("talk").disabled = !s.stt || handsFree || live !== "off";
+  $("hands").disabled = !s.stt || live !== "off";
+  $("live").classList.toggle("hidden", !!REMOTE || !s.live_provider);
 }
 
 // Send while there is something to send; Stop, in the same place, while a
@@ -218,7 +220,8 @@ function newLog() {
   closeLog("");
   steps = el("ol", { class: "steps" });
   feed(el("details", { class: "log live" },
-    el("summary", {}, el("span", { class: "now" }, t("thinking")), el("span", { class: "count" }), el("span", { class: "tokens" })), steps));
+    el("summary", {}, el("span", { class: "now" }, t("thinking")), el("span", { class: "count" }), el("span", { class: "tokens" }), el("span", { class: "time", title: t("timeHelp") })), steps));
+  startClock();
   spent = { in: 0, out: 0, silent: 0 };
   renderGo();
 }
@@ -245,7 +248,27 @@ function showTokens(detail) {
   at.title = all ? t("tokensInOut", { a: amount(spent.in), b: amount(spent.out) }) : "";
 }
 // The task ended: `how` is "good", "bad" or "" (nothing to say).
+// From the order until it is done, waiting for an answer included.
+let since = 0, clock;
+const lasted = (ms) => {
+  const s = Math.floor(ms / 1000), two = (n) => String(n).padStart(2, "0");
+  return s < 3600 ? `${Math.floor(s / 60)}:${two(s % 60)}` : `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+};
+function tick() {
+  const at = logOf(steps)?.querySelector(".time");
+  if (at) at.textContent = lasted(Date.now() - since);
+}
+function startClock() {
+  since = Date.now();
+  localStorage.setItem("since", since); // for the bar
+  clearInterval(clock);
+  clock = setInterval(tick, 1000);
+  tick();
+}
+
 function closeLog(how, text) {
+  tick();
+  clearInterval(clock);
   const log = logOf(steps);
   if (log) {
     log.classList.remove("live");
@@ -279,7 +302,7 @@ function heard(text, last) {
   hearing ??= feed(el("div", { class: "request hearing" }));
   hearing.textContent = last ? text : `${text}…`;
   hearing.scrollIntoView({ block: "end" });
-  if (last) { sending?.remove(); hearing.classList.remove("hearing"); hearing = null; if (!steps) newLog(); saveFeed(); }
+  if (last) { sending?.remove(); hearing.classList.remove("hearing"); hearing = null; if (!steps && live === "off") newLog(); saveFeed(); }
 }
 let sending = null; // the Transcribing line, until the words are known
 function notHeard() { sending?.remove(); hearing?.remove(); hearing = null; }
@@ -372,6 +395,7 @@ function handleAgent(e) {
       heard(e.text, e.last);
       break;
     case "say":
+      if (live === "on") closeLog(""); // Live has no task end: its answer closes the steps
       feed(el("div", { class: "reply" }, e.text));
       speak(e.text);
       break;
@@ -380,8 +404,14 @@ function handleAgent(e) {
       break;
     case "planned": {
       if (!steps) newLog();
-      const li = el("li", {}, el("b", {}, inWords(e.line)), el("span", {}, "…"), el("code", {}, e.line));
       now(inWords(e.line));
+      // A line is told again once its place on the screen is known.
+      const told = stepItems[e.cmd_id];
+      if (told?.isConnected && told.parentNode === steps) {
+        told.replaceChildren(el("b", {}, inWords(e.line)), told.querySelector("span"), el("code", {}, e.line));
+        break;
+      }
+      const li = el("li", {}, el("b", {}, inWords(e.line)), el("span", {}, "…"), el("code", {}, e.line));
       stepItems[e.cmd_id] = li;
       steps.append(li);
       countSteps();
@@ -397,7 +427,13 @@ function handleAgent(e) {
       break;
     }
     case "confirm":
-      askCard(e.id, t("confirmTitle"), e.summary, t("allow"), t("deny"), (ok, always) => call("confirm", { id: e.id, approved: ok, always }), e.countdown_s,
+      if (e.ahead?.length) {
+        const list = e.ahead.map((k) => t("ahead_" + k)).join(", ");
+        askCard(e.id, t("aheadTitle"), `${list}. ${t("aheadBody")}`, t("aheadYes"), t("aheadNo"), (ok) => call("confirm", { id: e.id, approved: ok }), e.countdown_s);
+        speak(`${t("aheadTitle")} ${list}`);
+        break;
+      }
+      askCard(e.id, t("confirmTitle"), e.rest ? `${e.summary}. ${t("restOfTask")}` : e.summary, t("allow"), t("deny"), (ok, always) => call("confirm", { id: e.id, approved: ok, always }), e.countdown_s,
         e.always ? t("alwaysAllow", { name: e.always[0], app: appName(e.always[1]) }) : null);
       speak(`${t("confirmTitle")} ${e.summary}`);
       break;
@@ -592,7 +628,7 @@ function talkState(state) {
     $("hands").setAttribute("aria-checked", String(handsFree));
     talking = false;
     $("talk").classList.remove("listening");
-    $("talk").disabled = handsFree || !snap.settings.stt;
+    $("talk").disabled = handsFree || !snap.settings.stt || live !== "off";
     return;
   }
   talking = state === "listening";
@@ -603,6 +639,33 @@ function talkState(state) {
     if (!running) { closeLog(""); stepItems = {}; renderGo(); }
   }
   if (state === "sent") { sending?.remove(); sending = label(t("talkSent")); sending.classList.add("sending"); waitForAnswer(); }
+}
+
+// Live: one model hears the user and watches the screen until it is turned
+// off. Its company needs a key; the consent question names it the first time.
+async function toggleLive() {
+  if (live !== "off") { call("live_mode", { on: false }).catch(() => {}); return; }
+  const v = vendor(snap.settings.live_provider), k = KEY_OF[v];
+  if (k && !snap.keys[k]) { notice(t("liveNeedsKey", { name: PROVIDER_NAMES[v] || (k === "GEMINI_API_KEY" ? "Google Gemini" : "OpenAI") })); renderSettings(1); showSheet(true); return; }
+  if (busy()) { notice(t("liveBusy")); return; }
+  call("live_mode", { on: true }).catch(() => liveState({ state: "off" }));
+}
+function liveState({ state, error }) {
+  const was = live;
+  live = state;
+  $("live").setAttribute("aria-checked", String(live === "on"));
+  $("live").classList.toggle("starting", live === "starting");
+  renderMain();
+  if (live === "on") label(t("liveOn"));
+  if (live === "off" && was !== "off") {
+    hearing?.remove(); hearing = null;
+    closeLog("");
+    renderGo();
+    if (error === "idle") label(t("liveIdle"));
+    else if (error) feed(el("div", { class: "error" }, t("liveFailed", { why: error })));
+    else if (was === "on") label(t("liveOff"));
+  }
+  saveFeed();
 }
 
 // ---------- clone an app ----------
@@ -990,7 +1053,7 @@ async function finishWizard() {
   label(t("allSet"));
 }
 
-function renderSettings() {
+function renderSettings(tab = 0) {
   const s = { ...snap.settings };
   const root = $("sheet");
   root.innerHTML = "";
@@ -999,6 +1062,14 @@ function renderSettings() {
   const provider = modelPicker("planner", s.provider, { onChange: changed });
   const decider = modelPicker("decider", s.decider, { onChange: changed });
   const stt = modelPicker("stt", s.stt, { onChange: changed });
+  const liveSel = el("select", {}, [["", t("liveNone")], ["gemini-live:gemini-live-1", "Gemini Live"], ["openai-realtime:gpt-realtime-2.1", t("liveOpenAI")]]
+    .map(([v, name]) => el("option", { value: v }, name)));
+  if (![...liveSel.options].some((o) => o.value === s.live_provider)) liveSel.append(el("option", { value: s.live_provider }, s.live_provider));
+  liveSel.value = s.live_provider;
+  const liveKey = el("div");
+  const renderLiveKey = () => { const k = KEY_OF[vendor(liveSel.value)]; liveKey.replaceChildren(...(k ? [keyInput(k)] : [])); };
+  liveSel.addEventListener("change", renderLiveKey);
+  renderLiveKey();
   const lang = textInput(s.stt_language, { maxlength: 5 });
   const shortcut = textInput(s.shortcut);
   const wordsBox = el("input", { type: "checkbox", checked: s.live_words });
@@ -1051,7 +1122,8 @@ function renderSettings() {
   const button = (name, onclick, cls = "btn") => el("button", { class: cls, type: "button", onclick }, t(name));
   const panels = {
     modelsSection: [provider.el, decider.el, stt.el, keysTitle, keysHelp, keysBox],
-    voiceSection: [field(t("language"), lang, t("languageHelp")), field(t("shortcut"), shortcut, t("shortcutHelp")), check(wordsBox, "liveWords"), check(speakBox, "speak")],
+    voiceSection: [field(t("language"), lang, t("languageHelp")), field(t("shortcut"), shortcut, t("shortcutHelp")), check(wordsBox, "liveWords"), check(speakBox, "speak"),
+      field(t("liveModel"), liveSel, t("liveModelHelp")), liveKey],
     permitSection: [check(askBox, "askRisky"), check(privateBox, "privateOnly"), check(toolsBox, "shareTools"),
       el("h2", {}, t("driveSection")), driveBox],
     usageSection: [usageTable()],
@@ -1074,7 +1146,7 @@ function renderSettings() {
       if (step) { const n = (i + step + tabs.length) % tabs.length; openTab(n); tabs[n].focus(); }
     });
   });
-  openTab(0);
+  openTab(tab);
 
   root.append(
     el("div", { class: "tabs", role: "tablist", "aria-label": t("settings") }, tabs), ...pages,
@@ -1083,10 +1155,10 @@ function renderSettings() {
       el("button", { class: "btn primary", type: "button", onclick: async () => {
         if (!provider.value()) { notice(t("pickPlanner")); return; }
         const settings = { ...s, provider: provider.value(), decider: decider.value(), stt: stt.value(),
-          stt_language: lang.value.trim(), shortcut: shortcut.value.trim(), live_words: wordsBox.checked, speak_replies: speakBox.checked,
+          stt_language: lang.value.trim(), shortcut: shortcut.value.trim(), live_words: wordsBox.checked, live_provider: liveSel.value, speak_replies: speakBox.checked,
           companion: companionBox.checked, private_only: privateBox.checked, share_for_tools: toolsBox.checked, ask_before_risky: askBox.checked, remember: rememberBox.checked, learn: learnBox.checked, drive_allowed: driveAllowed, language: uiLang.value };
         if (!settings.drive_allowed && settings.mode === "drive") settings.mode = "dry-run";
-        await call("save_settings", { settings, keys: collectKeys(keysBox) });
+        await call("save_settings", { settings, keys: { ...collectKeys(liveKey), ...collectKeys(keysBox) } });
         await load();
         setLanguage(snap.settings.language);
         showSheet(false);
@@ -1219,6 +1291,8 @@ async function main() {
   $("composer").addEventListener("submit", (e) => { e.preventDefault(); sendText(); });
   $("text").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); } });
   $("stop").addEventListener("click", () => call("stop").catch(() => {}));
+  $("live").addEventListener("click", toggleLive);
+  await listen("live", (ev) => liveState(ev.payload));
   $("hands").addEventListener("click", () => call("hands_free", { on: !handsFree }).catch(() => {}));
   const talkBtn = $("talk");
   talkBtn.addEventListener("pointerdown", (e) => { talkBtn.setPointerCapture(e.pointerId); call("talk", { down: true }).catch(() => {}); });

@@ -20,6 +20,8 @@ pub struct Settings {
     pub stt_language: String,
     /// Show what is heard while the user talks (more audio to a paid service).
     pub live_words: bool,
+    /// Live mode's model, `vendor:model`: it hears and watches while Live is on.
+    pub live_provider: String,
     /// The mode a new session starts in: dry-run, background, drive, guide.
     pub mode: String,
     /// The app Private and Background mode bind to (executable name).
@@ -61,6 +63,7 @@ impl Default for Settings {
             stt: "openai:gpt-4o-mini-transcribe".into(),
             stt_language: String::new(),
             live_words: true,
+            live_provider: "gemini-live:gemini-live-1".into(),
             mode: "dry-run".into(),
             private_app: String::new(),
             more_apps: Vec::new(),
@@ -107,7 +110,7 @@ pub fn save(s: &Settings) -> Result<(), String> {
 /// The key variables the chosen services need, without duplicates.
 pub fn needed_keys(s: &Settings) -> Vec<&'static str> {
     let mut keys = Vec::new();
-    for spec in [&s.provider, &s.decider, &s.stt] {
+    for spec in [&s.provider, &s.decider, &s.stt, &s.live_provider] {
         let vendor = spec.split(':').next().unwrap_or_default();
         // A local Ollama needs no key (one is optional, for a remote one).
         if vendor == "ollama" {
@@ -129,7 +132,7 @@ mod tests {
     #[test]
     fn keys_follow_the_vendors_once_each() {
         let s = Settings::default();
-        assert_eq!(needed_keys(&s), ["OPENAI_API_KEY"]);
+        assert_eq!(needed_keys(&s), ["OPENAI_API_KEY", "GEMINI_API_KEY"], "Live's key too, if there is one");
         let s = Settings {
             provider: "anthropic:claude-haiku-5-5".into(),
             decider: String::new(),
@@ -141,6 +144,7 @@ mod tests {
             provider: "ollama:qwen3-vl".into(),
             decider: "local".into(),
             stt: "whisper-local".into(),
+            live_provider: String::new(),
             ..Settings::default()
         };
         assert!(needed_keys(&local).is_empty());

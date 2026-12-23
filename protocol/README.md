@@ -20,6 +20,9 @@ validates against the schema; binary frames carry media with a 13-byte header
   Linux is marked TODO there and does not send the `draw` capability yet.
 - `open.apps`: the client runs `open "Name"` itself (an app, a known folder, a
   web page or a mail draft) and answers with `observed.via` `launch`.
+- `confirm.ahead`: the client shows `confirm.request` with `ahead` (what the task
+  will need, asked once before it starts) and `rest` (a yes lasts until the task
+  ends). Without it the brain sends neither.
 
 Unknown fields are rejected (`additionalProperties: false`), so a field added
 on one side and not here fails the tests.

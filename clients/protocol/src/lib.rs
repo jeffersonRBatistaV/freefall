@@ -104,6 +104,9 @@ pub const FRONT_ELEMENTS: &str = "ax.elements.front";
 /// The client runs `open "name"` (apps, folders, links): the planner's prompt
 /// lists the command.
 pub const OPEN_APPS: &str = "open.apps";
+/// The app shows a question that lists what a task will need (`ahead`), and
+/// says when a yes lasts until the task ends (`rest`).
+pub const CONFIRM_AHEAD: &str = "confirm.ahead";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -437,6 +440,12 @@ pub struct ConfirmRequest {
     /// The step may be allowed from now on, if the user ticks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub always: Option<AlwaysAllow>,
+    /// Asked before the task starts: the kinds of step it will need.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<Vec<String>>,
+    /// A yes covers the next steps of this kind until the task ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest: Option<bool>,
 }
 
 /// What "always allow" would cover: one named button in one app.
@@ -488,6 +497,8 @@ pub enum BrainEvent {
     TaskUpdated(TaskUpdated),
     /// Words heard: the user's while they talk, or the live model's.
     Transcript(brain::LiveTranscript),
+    /// Live mode came on, did not start (`error` says why) or ended.
+    Live(brain::LiveState),
     Other(String),
 }
 
@@ -517,6 +528,7 @@ impl BrainEvent {
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
             ev::LIVE_TRANSCRIPT => BrainEvent::Transcript(data(&env)?),
+            ev::LIVE_STATE => BrainEvent::Live(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

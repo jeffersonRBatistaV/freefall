@@ -178,6 +178,12 @@ pub trait Launcher {
     /// with the code the brain knows (open_not_found, open_scheme_refused,
     /// open_invalid_url).
     fn open(&mut self, name: &str, forward: bool) -> Result<Opened, String>;
+    /// Open a web page in the browser a Private session is bound to, in a new
+    /// tab. `forward` as in [`Launcher::open`]: else the user's window stays
+    /// in front.
+    fn open_in(&mut self, _browser: TargetBinding, _url: &str, _forward: bool) -> Result<Opened, String> {
+        Err("off_target_app".into())
+    }
     /// The running instance of an app, by executable name.
     fn find(&mut self, _name: &str) -> Result<TargetBinding, String> {
         Err("open_not_found".into())

@@ -73,6 +73,15 @@ fn start_full(
     share_for_tools: bool,
     memory: &str,
 ) -> (Sender<Command>, Receiver<Event>, Brain, std::thread::JoinHandle<()>) {
+    start_live(consent_dir, share_for_tools, memory, None)
+}
+
+fn start_live(
+    consent_dir: &str,
+    share_for_tools: bool,
+    memory: &str,
+    live: Option<&str>,
+) -> (Sender<Command>, Receiver<Event>, Brain, std::thread::JoinHandle<()>) {
     let (client_end, brain_end) = mem_pair();
     let mut brain = Brain(brain_end);
     brain.say(
@@ -89,6 +98,7 @@ fn start_full(
         consent_path: Some(dir.join("client-consent.json")),
         share_for_tools,
         memory: memory.to_string(),
+        live: live.map(str::to_string),
     };
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (ev_tx, ev_rx) = mpsc::channel();
@@ -124,6 +134,56 @@ fn sharing_for_tools_sends_frames_between_tasks_but_never_before_consent() {
         !brain.frame_within(Duration::from_millis(1500)),
         "Stop stops sharing too"
     );
+    cmds.send(Command::Quit).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn live_names_its_company_first_then_watches_until_it_ends() {
+    let (cmds, events, mut brain, worker) = start_live("live", false, "", Some("gemini-live:gemini-live-1"));
+    let asked = wait_for(&events, |e| matches!(e, Event::ConsentNeeded { .. }));
+    let Event::ConsentNeeded { recipients, .. } = asked else { unreachable!() };
+    assert!(recipients.contains(&"OpenAI".to_string()) && recipients.contains(&"Google".to_string()), "{recipients:?}");
+    assert!(!brain.frame_within(Duration::from_millis(300)), "no frame before consent");
+    cmds.send(Command::Consent(true)).unwrap();
+    let (kind, data) = brain.next_event();
+    assert_eq!(kind, "live.start");
+    assert_eq!(data, json!({"provider": "gemini-live:gemini-live-1", "speak": false}));
+    brain.say("live.state", json!({"on": true, "provider": "gemini-live:gemini-live-1", "fps": 1.0}));
+    wait_for(&events, |e| *e == Event::Live { on: true, error: None });
+    // "Listening" ends a task, never what Live sees.
+    brain.say("computer.label.updated", json!({"label": "Listening"}));
+    for _ in 0..3 {
+        assert!(brain.frame_within(Duration::from_millis(1500)), "the model watches with no task");
+    }
+    cmds.send(Command::Audio(vec![0; 480])).unwrap();
+    assert_eq!(brain.next_event().0, "audio");
+    brain.say("live.transcript", json!({"role": "agent", "text": "He", "final": false}));
+    brain.say("live.transcript", json!({"role": "agent", "text": "Hecho", "final": true}));
+    let said = wait_for(&events, |e| matches!(e, Event::Say { .. }));
+    assert_eq!(said, Event::Say { text: "Hecho".into() });
+    cmds.send(Command::LiveStop).unwrap();
+    assert_eq!(brain.next_event().0, "live.stop");
+    while brain.frame_within(Duration::from_millis(100)) {}
+    assert!(!brain.frame_within(Duration::from_millis(1500)), "off: nothing is watched");
+    cmds.send(Command::Quit).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn stop_ends_live_and_a_live_that_fails_says_why() {
+    let (cmds, events, mut brain, worker) = start_live("live-stop", false, "", Some("gemini-live:gemini-live-1"));
+    wait_for(&events, |e| matches!(e, Event::ConsentNeeded { .. }));
+    cmds.send(Command::Consent(true)).unwrap();
+    assert_eq!(brain.next_event().0, "live.start");
+    brain.say("live.state", json!({"on": false, "error": "no Gemini API key"}));
+    wait_for(&events, |e| *e == Event::Live { on: false, error: Some("no Gemini API key".into()) });
+    brain.say("live.state", json!({"on": true}));
+    wait_for(&events, |e| *e == Event::Live { on: true, error: None });
+    cmds.send(Command::Stop).unwrap();
+    wait_for(&events, |e| *e == Event::Live { on: false, error: None });
+    while brain.frame_within(Duration::from_millis(100)) {}
+    assert!(!brain.frame_within(Duration::from_millis(1500)));
     cmds.send(Command::Quit).unwrap();
     worker.join().unwrap();
 }
@@ -319,6 +379,7 @@ fn consent_is_asked_once_per_set_of_recipients() {
         consent_path: Some(dir.join("client-consent.json")),
         share_for_tools: false,
         memory: String::new(),
+        live: None,
     };
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (ev_tx, ev_rx) = mpsc::channel();

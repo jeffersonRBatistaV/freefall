@@ -71,6 +71,33 @@ pub fn memo_start_time() -> impl Fn(u32) -> Option<u64> {
     move |pid| *seen.borrow_mut().entry(pid).or_insert_with(|| start_time(pid))
 }
 
+/// The command line a process was started with.
+pub fn command_line(pid: u32) -> Option<String> {
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(p: *mut core::ffi::c_void, class: u32, out: *mut u8, len: u32, needed: *mut u32) -> i32;
+    }
+    const COMMAND_LINE: u32 = 60; // a UNICODE_STRING, then its text (Windows 8.1 and later)
+    let p = open(pid)?;
+    // u64: the structure holds a pointer, and must be aligned for it.
+    let mut buf = vec![0u64; 9 * 1024];
+    let mut needed = 0;
+    // SAFETY: the buffer is as long as said, and the text points into it.
+    unsafe {
+        let r = NtQueryInformationProcess(p.0.0, COMMAND_LINE, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut needed);
+        if r < 0 {
+            return None;
+        }
+        let bytes = (buf[0] & 0xffff) as usize;
+        let text = buf[1] as *const u16;
+        let (start, end) = (buf.as_ptr() as usize, buf.as_ptr() as usize + buf.len() * 8);
+        if (text as usize) < start || text as usize + bytes > end {
+            return None;
+        }
+        Some(String::from_utf16_lossy(std::slice::from_raw_parts(text, bytes / 2)))
+    }
+}
+
 /// Full image path of a process (for `--private NAME`).
 pub fn image_path(pid: u32) -> Option<String> {
     let p = open(pid)?;

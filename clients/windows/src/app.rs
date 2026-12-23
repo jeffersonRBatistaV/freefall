@@ -199,6 +199,8 @@ pub struct SessionSpec {
     pub confirmations: bool,
     /// The user's memory for the planner (agent::Setup).
     pub memory: String,
+    /// Start Live mode with this model (agent::Setup).
+    pub live: Option<String>,
 }
 
 /// Open a session on its own thread (COM, capture and hooks live there) and
@@ -262,6 +264,7 @@ fn session_thread(spec: SessionSpec, rx: mpsc::Receiver<AgentCommand>, mut emit:
             consent_path: consent::default_path(),
             share_for_tools: spec.share_for_tools,
             memory: spec.memory.clone(),
+            live: spec.live.clone(),
         };
         Ok((setup, backends, monitor))
     })();

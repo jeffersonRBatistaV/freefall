@@ -180,6 +180,9 @@ struct InputRefusal {
     hint: &'static str,
 }
 
+/// Browsers a web address can be opened in, by executable name.
+const BROWSERS: &[&str] = &["chrome", "msedge", "brave", "firefox", "opera", "vivaldi", "chromium", "librewolf"];
+
 /// Only attribute refusals when the plan identifies exactly one input family.
 fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
     let (mut pointer, mut keys) = (false, false);
@@ -383,6 +386,9 @@ impl<T: Transport> Client<T> {
         if self.b.launcher.is_some() {
             capabilities.push(crate::protocol::OPEN_APPS.to_string());
         }
+        if self.cfg.confirm == ConfirmPolicy::Ask {
+            capabilities.push(crate::protocol::CONFIRM_AHEAD.to_string());
+        }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -503,6 +509,17 @@ impl<T: Transport> Client<T> {
         self.audio_seq = self.audio_seq.wrapping_add(1);
         let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
         self.t.send_binary(frame)
+    }
+
+    /// Live mode: one realtime model hears the user and watches the screen
+    /// until [`Client::stop_live`]. Audio then goes to it as it is recorded,
+    /// with no `end_audio`. Its voice stays off: replies come as text.
+    pub fn start_live(&mut self, provider: &str) -> Result<(), String> {
+        self.send(ev::LIVE_START, &json!({ "provider": provider, "speak": false }))
+    }
+
+    pub fn stop_live(&mut self) -> Result<(), String> {
+        self.send(ev::LIVE_STOP, &json!({}))
     }
 
     /// Push to talk released: the brain transcribes what it got. `pointer`
@@ -788,7 +805,7 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Transcript(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(_) | BrainEvent::Transcript(_) | BrainEvent::Live(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -1114,9 +1131,21 @@ impl<T: Transport> Client<T> {
     /// without a launcher says so instead of acknowledging it.
     fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
-        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
+        if let CaptureScope::Private { name: target, binding, .. } = &self.cfg.scope
             && app(name) != app(target)
         {
+            // Live: "play a song" was refused the results page it asked for,
+            // and took a dozen more turns to reach it by hand.
+            let web = ["https://", "http://"].iter().any(|s| name.trim().to_ascii_lowercase().starts_with(s));
+            if web && BROWSERS.contains(&app(target).as_str()) {
+                if self.cfg.mode == Mode::DryRun {
+                    return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+                }
+                let (binding, forward) = (*binding, self.cfg.mode == Mode::Drive);
+                let launcher = self.b.launcher.as_mut().ok_or("off_target_app")?;
+                let opened = launcher.open_in(binding, name.trim(), forward)?;
+                return Ok(json!({ "via": "launch", "open": opened.kind }));
+            }
             let chosen = self.cfg.apps.iter().find(|a| app(a) == app(name)).cloned();
             return self.switch_app(&chosen.ok_or("off_target_app")?);
         }
