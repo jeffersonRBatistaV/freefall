@@ -24,6 +24,7 @@ from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
 from ..config import ConfigError
+from ..providers.base import METER
 from ..redact import redact
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
@@ -133,6 +134,7 @@ class Hub:
             await ws.close(1008, "expected /v1/session")
             return
         s = Session(self.cfg, ws, task_ids=self.task_ids)
+        METER.set(s.meter)  # this connection's tasks inherit it
         try:
             async with asyncio.timeout(10):
                 raw = await ws.recv()

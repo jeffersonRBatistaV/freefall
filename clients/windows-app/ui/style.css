@@ -101,6 +101,8 @@ button:disabled { cursor: not-allowed; }
 .log .now { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .log .count { flex: none; color: var(--ink-2); font-size: 12.5px; text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 3px; }
 .log .count:empty { display: none; }
+.log .tokens { flex: none; margin-left: auto; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.log .tokens:empty { display: none; }
 .steps { list-style: none; margin: 6px 0 4px; padding: 4px 12px; border-radius: 10px; background: var(--sheet); }
 .steps:empty { display: none; }
 .steps li { display: grid; grid-template-columns: 1fr auto; gap: 0 10px; padding: 6px 0; font-size: 13px; }
@@ -248,7 +250,58 @@ details > summary { cursor: pointer; }
 .clone-card p { margin: 0 0 10px; }
 .clone-card button + button { margin-left: 8px; }
 
+/* ---- usage, and the link for another device ---- */
+
+.totals { display: flex; gap: 40px; margin: 18px 0 20px; }
+.totals div { display: grid; }
+.totals strong { font: 600 26px/1.25 var(--head); font-variant-numeric: tabular-nums; }
+.totals small { font-size: 12.5px; color: var(--ink-2); }
+.usage { width: 100%; margin-bottom: 12px; border-collapse: collapse; font-size: 13px; }
+.usage th { padding: 6px 0; color: var(--ink-2); font-weight: 400; text-align: left; }
+.usage td { padding: 7px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
+.usage th:nth-child(n+3), .usage td:nth-child(n+3) { padding-left: 12px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pair { display: flex; gap: 18px; align-items: center; margin: 6px 0 12px; }
+/* Always dark on white: a camera reads it in either theme. */
+.pair svg { flex: none; width: 168px; height: 168px; border-radius: 10px; background: #fff; fill: #0f2333; shape-rendering: crispEdges; }
+.pair p { margin: 0 0 8px; }
+.pair code { font: 12.5px/1.4 var(--code); overflow-wrap: anywhere; }
+.pair .line { margin: 12px 0 0; }
+
 .notice { position: fixed; z-index: 9; left: 16px; right: 16px; bottom: 150px; padding: 10px 14px; border-radius: 10px; background: var(--ink); color: var(--air); font-size: 13px; box-shadow: 0 8px 24px var(--shade); }
+
+/* ---- the same panel in a browser of this network (remote.js) ---- */
+
+.remote #open-settings, .remote #clone-app, .remote #talk, .remote .foot { display: none; }
+.remote .app { height: 100dvh; }
+.remote .bar { padding-top: max(8px, env(safe-area-inset-top)); }
+.remote .dock { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.closed { position: fixed; inset: 0; z-index: 20; display: grid; align-content: center; gap: 8px; padding: 32px; background: var(--air); }
+.closed strong { font: 600 26px/1.2 var(--head); }
+.closed p { max-width: 34ch; margin: 0; color: var(--ink-2); font-size: 16px; }
+
+/* A finger: bigger targets, and 16px so the phone does not zoom in to write. */
+@media (pointer: coarse) {
+  .remote body { font-size: 16px; }
+  .remote .icon-btn, .remote .send, .remote .stop, .remote .scope { min-width: 44px; height: 44px; }
+  .remote .btn, .remote .row-btn, .remote .target select { min-height: 44px; }
+  .remote .log > summary { min-height: 32px; align-items: center; font-size: 15px; }
+  .remote .learned button { padding: 8px 0; }
+  .remote textarea, .remote select, .remote input { font-size: 16px; }
+}
+
+/* A computer: the chats stay in sight, and lines keep a readable length. */
+@media (min-width: 900px) {
+  .remote #main-view { padding-left: 288px; }
+  .remote .feed, .remote .dock, .remote .bar { width: 100%; max-width: 800px; margin-inline: auto; }
+  .remote #chat-open svg { display: none; }
+  .remote #chat-open { pointer-events: none; }
+  .remote .chat-menu[hidden], .remote .chat-menu {
+    display: flex !important; flex-direction: column; position: fixed; inset: 0 auto 0 0; width: 288px; padding: 14px 10px;
+    border: 0; border-right: 1px solid var(--rule); border-radius: 0; background: var(--sheet); box-shadow: none;
+  }
+  .remote #chat-list { flex: 1; max-height: none; }
+  .remote .scope-menu { right: auto; width: 440px; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }

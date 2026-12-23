@@ -6,6 +6,7 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
+const REMOTE = window.REMOTE || null; // the same panel in a browser of this network (remote.js)
 
 const PRESETS = {
   openai: { name: "OpenAI", note: "gpt-6-luna", provider: "openai:gpt-6-luna", decider: "openai:gpt-6-luna", stt: "openai:gpt-4o-mini-transcribe" },
@@ -217,7 +218,8 @@ function newLog() {
   closeLog("");
   steps = el("ol", { class: "steps" });
   feed(el("details", { class: "log live" },
-    el("summary", {}, el("span", { class: "now" }, t("thinking")), el("span", { class: "count" })), steps));
+    el("summary", {}, el("span", { class: "now" }, t("thinking")), el("span", { class: "count" }), el("span", { class: "tokens" })), steps));
+  spent = { in: 0, out: 0, silent: 0 };
   renderGo();
 }
 const logOf = (list) => list?.closest(".log");
@@ -229,6 +231,19 @@ function countSteps() {
   const n = steps.children.length;
   logOf(steps).querySelector(".count").textContent = n === 1 ? t("oneStep") : t("nSteps", { n });
 }
+// What the task under way has used, all its model calls together.
+let spent = { in: 0, out: 0, silent: 0 };
+const amount = (n) => new Intl.NumberFormat(LANG, { notation: n < 10000 ? "standard" : "compact", maximumFractionDigits: 1 }).format(n);
+function showTokens(detail) {
+  let u;
+  try { u = JSON.parse(detail); } catch { return; }
+  for (const k of ["in", "out", "silent"]) spent[k] += u[k] || 0;
+  const at = logOf(steps)?.querySelector(".tokens");
+  if (!at) return;
+  const all = spent.in + spent.out;
+  at.textContent = all ? t("tokens", { n: amount(all) }) : "";
+  at.title = all ? t("tokensInOut", { a: amount(spent.in), b: amount(spent.out) }) : "";
+}
 // The task ended: `how` is "good", "bad" or "" (nothing to say).
 function closeLog(how, text) {
   const log = logOf(steps);
@@ -237,7 +252,7 @@ function closeLog(how, text) {
     if (how) log.classList.add(how);
     if (text) log.querySelector(".now").textContent = text;
     // Only an answer, no step: the answer says it all.
-    if (!steps.children.length && how !== "bad") log.remove();
+    if (!steps.children.length && how !== "bad" && !log.querySelector(".tokens").textContent) log.remove();
   }
   steps = null;
 }
@@ -269,7 +284,7 @@ function notHeard() { sending?.remove(); hearing?.remove(); hearing = null; }
 function label(text) { return feed(el("div", { class: "label" }, text)); }
 
 function speak(text) {
-  if (!snap.settings.speak_replies || !window.speechSynthesis) return;
+  if (REMOTE || !snap.settings.speak_replies || !window.speechSynthesis) return;
   const u = new SpeechSynthesisUtterance(text);
   u.lang = LANG === "es" ? "es-ES" : "en-US";
   speechSynthesis.cancel();
@@ -280,8 +295,8 @@ function speak(text) {
 }
 
 // `offer`: a box to tick with the answer ("always allow this").
-function askCard(title, body, yes, no, onAnswer, seconds, offer) {
-  const card = el("div", { class: "ask", role: "alertdialog" });
+function askCard(id, title, body, yes, no, onAnswer, seconds, offer) {
+  const card = el("div", { class: "ask", role: "alertdialog", "data-ask": id });
   const answer = (ok) => { card.remove(); clearInterval(timer); onAnswer(ok, tick0.checked); };
   const tick0 = el("input", { type: "checkbox" });
   const yesBtn = el("button", { class: "btn primary", onclick: () => answer(true) }, yes);
@@ -337,7 +352,7 @@ function handleAgent(e) {
   switch (e.kind) {
     case "connected": break;
     case "consent_needed":
-      askCard(t("consentTitle"), t("consentBody", { whom: e.recipients.length ? e.recipients.join(", ") : t("consentLocal") }),
+      askCard("consent_needed", t("consentTitle"), t("consentBody", { whom: e.recipients.length ? e.recipients.join(", ") : t("consentLocal") }),
         t("accept"), t("decline"), (ok) => call("consent", { yes: ok }));
       break;
     case "ready": break;
@@ -346,6 +361,7 @@ function handleAgent(e) {
       if (e.label === "Learned") showLearned(e.detail);
       if (e.label === "Sorting files") now(t("sorting"));
       if (e.label === "Files moved") showMoved(e.detail);
+      if (e.label === "Tokens") { showTokens(e.detail); saveFeed(); }
       // A whole file takes the model a while, and is no step of the client's.
       if (e.label.startsWith("Writing ")) { if (steps) now(t("writing", { name: e.label.slice(8) })); else label(t("writing", { name: e.label.slice(8) })); }
       break;
@@ -378,7 +394,7 @@ function handleAgent(e) {
       break;
     }
     case "confirm":
-      askCard(t("confirmTitle"), e.summary, t("allow"), t("deny"), (ok, always) => call("confirm", { id: e.id, approved: ok, always }), e.countdown_s,
+      askCard(e.id, t("confirmTitle"), e.summary, t("allow"), t("deny"), (ok, always) => call("confirm", { id: e.id, approved: ok, always }), e.countdown_s,
         e.always ? t("alwaysAllow", { name: e.always[0], app: appName(e.always[1]) }) : null);
       speak(`${t("confirmTitle")} ${e.summary}`);
       break;
@@ -427,6 +443,32 @@ function newChatObj() { return { id: crypto.randomUUID(), title: "", updated: Da
 function saveChats() {
   localStorage.setItem("chats", JSON.stringify(chats));
   localStorage.setItem("chat:active", chatId);
+  if (sharing()) invoke("mirror_chats", { chats: { chats, active: chatId } }).catch(() => {});
+}
+// A page on the phone starts from what this panel shows (remote.rs).
+const sharing = () => !REMOTE && !!snap?.settings.remote;
+function shareAll() {
+  if (!sharing()) return;
+  saveChats();
+  for (const c of [...chats].sort((a, b) => b.updated - a.updated).slice(0, 20)) invoke("mirror_feed", { id: c.id, html: localStorage.getItem("chat:" + c.id) || "" }).catch(() => {});
+}
+// Another page of this same panel asked, answered or changed chat.
+async function onPeer(e) {
+  if (e.kind === "asked") { touchChat(e.text); newTask(e.text); saveFeed(); }
+  if (e.kind === "answered") for (const c of document.querySelectorAll(".ask")) if (c.dataset.ask === e.id) c.remove();
+  if (e.kind === "settings") { await load(); }
+  if (e.kind === "chat" && e.id !== chatId && !busy()) {
+    saveFeed();
+    if (!chats.some((c) => c.id === e.id)) chats.push({ id: e.id, title: "", updated: Date.now() });
+    chatId = e.id;
+    showChat();
+  }
+  if (e.kind === "forgot") {
+    localStorage.removeItem("chat:" + e.id);
+    chats = chats.filter((c) => c.id !== e.id);
+    if (!chats.length) chats.push(newChatObj());
+    if (e.id === chatId) { chatId = chats[0].id; showChat(); } else { saveChats(); renderChatPick(); }
+  }
 }
 function loadChats() {
   try { chats = JSON.parse(localStorage.getItem("chats") || "[]"); } catch { chats = []; }
@@ -441,6 +483,7 @@ function saveFeed() {
   const copy = $("feed").cloneNode(true);
   for (const n of copy.querySelectorAll(".ask, .empty, .hearing, .sending")) n.remove();
   try { localStorage.setItem("chat:" + chatId, copy.innerHTML); } catch { /* full: keep going */ }
+  if (sharing()) invoke("mirror_feed", { id: chatId, html: copy.innerHTML }).catch(() => {});
 }
 function renderChatPick() {
   const title = (c) => c.title || t("untitledChat");
@@ -529,7 +572,7 @@ async function sendText() {
   const box = $("text");
   const text = box.value.trim();
   if (!text) return;
-  if (!busy() && CLONE_WORDS.test(text)) { box.value = ""; await cloneRequest(text); return; }
+  if (!busy() && !REMOTE && CLONE_WORDS.test(text)) { box.value = ""; await cloneRequest(text); return; }
   box.value = "";
   menu(null, false);
   touchChat(text);
@@ -1007,9 +1050,10 @@ function renderSettings() {
     voiceSection: [field(t("language"), lang, t("languageHelp")), field(t("shortcut"), shortcut, t("shortcutHelp")), check(wordsBox, "liveWords"), check(speakBox, "speak")],
     permitSection: [check(askBox, "askRisky"), check(privateBox, "privateOnly"), check(toolsBox, "shareTools"),
       el("h2", {}, t("driveSection")), driveBox],
+    usageSection: [usageTable()],
     memorySection: [check(learnBox, "learn"), learnedList(), check(rememberBox, "remember"),
       el("div", { class: "line" }, button("forget", async () => { await call("forget_memory"); notice(t("forgotten")); }))],
-    generalSection: [field(t("uiLanguage"), uiLang), check(companionBox, "companion"),
+    generalSection: [field(t("uiLanguage"), uiLang), check(companionBox, "companion"), remotePart(s),
       el("details", {}, el("summary", {}, t("advanced")),
         el("div", { class: "line" }, button("restartBrain", () => call("restart_brain")), button("quit", () => call("quit"), "btn danger")))],
   };
@@ -1045,6 +1089,57 @@ function renderSettings() {
         notice(t("saved"));
       } }, t("save"))),
   );
+}
+
+// The same panel on a phone or another computer: works at once, without Save.
+function remotePart(s) {
+  const box = el("div");
+  const change = async (on, renew) => {
+    try { draw(await call("remote_set", { on, renew })); } catch { draw(await invoke("remote_info")); }
+    s.remote = snap.settings.remote = !!box.querySelector("input").checked;
+    shareAll();
+  };
+  const draw = (r) => {
+    const tick = el("input", { type: "checkbox", checked: r.on });
+    tick.addEventListener("change", () => change(tick.checked, false));
+    box.replaceChildren(el("h2", {}, t("remoteTitle")), el("label", { class: "check" }, tick, el("span", {}, t("remoteOn"), el("small", {}, t("remoteHelp")))));
+    if (!r.on) return;
+    if (!r.link) { box.append(el("p", { class: "small" }, t("remoteNoNet"))); return; }
+    const ns = "http://www.w3.org/2000/svg";
+    const code = document.createElementNS(ns, "svg"), dots = document.createElementNS(ns, "path");
+    code.setAttribute("viewBox", `-3 -3 ${r.size + 6} ${r.size + 6}`);
+    code.setAttribute("role", "img"); code.setAttribute("aria-label", t("remoteScan"));
+    dots.setAttribute("d", r.qr); code.append(dots);
+    box.append(el("div", { class: "pair" }, code, el("div", {}, el("p", {}, t("remoteScan")), el("code", {}, r.link.replace(/#.*/, "")),
+      el("div", { class: "line" },
+        el("button", { class: "btn small", type: "button", onclick: () => navigator.clipboard.writeText(r.link).then(() => notice(t("remoteCopied"))).catch(() => {}) }, t("remoteCopy")),
+        el("button", { class: "btn small", type: "button", onclick: async () => { await change(true, true); notice(t("remoteRenewed")); } }, t("remoteRenew"))))),
+      el("p", { class: "small" }, t("remoteWarn")));
+  };
+  invoke("remote_info").then(draw).catch(() => {});
+  return box;
+}
+
+// What each day used, newest first, and the sum of the last 30.
+function usageTable() {
+  const box = el("div");
+  invoke("usage_list").then(({ today, days }) => {
+    const rows = Object.entries(days).sort((a, b) => (a[0] < b[0] ? 1 : -1));
+    if (!rows.length) { box.append(el("p", {}, t("usageNone"))); return; }
+    const sum = (list) => list.reduce((s, u) => ({ in: s.in + u.in, out: s.out + u.out, calls: s.calls + u.calls, silent: s.silent + u.silent }), { in: 0, out: 0, calls: 0, silent: 0 });
+    const from = new Date(`${today}T12:00`); from.setDate(from.getDate() - 29);
+    const first = from.toISOString().slice(0, 10);
+    const month = rows.filter(([d]) => d >= first);
+    const now = sum(Object.values(days[today] || {})), all = sum(month.flatMap(([, m]) => Object.values(m)));
+    const big = (name, u) => el("div", {}, el("small", {}, t(name)), el("strong", {}, amount(u.in + u.out)), el("small", {}, t("tokensInOut", { a: amount(u.in), b: amount(u.out) })));
+    const day = (d) => (d === today ? t("usageToday") : new Date(`${d}T12:00`).toLocaleDateString(LANG, { weekday: "short", day: "numeric", month: "short" }));
+    box.append(el("div", { class: "totals" }, big("usageToday", now), big("usageMonth", all)),
+      el("table", { class: "usage" }, el("thead", {}, el("tr", {}, ["usageDay", "usageModel", "usageIn", "usageOut"].map((h) => el("th", {}, t(h))))),
+        el("tbody", {}, month.flatMap(([d, models]) => Object.entries(models).map(([m, u], i) =>
+          el("tr", {}, el("td", {}, i ? "" : day(d)), el("td", {}, m.replace(/^[^:]+:/, "")), el("td", {}, amount(u.in)), el("td", {}, amount(u.out))))))),
+      el("p", { class: "small" }, t("usageHelp"), all.silent ? " " + t("usageSilent", { n: all.silent }) : ""));
+  }).catch(() => {});
+  return box;
 }
 
 // Everything learned: to read, correct or delete. Changes here count at once.
@@ -1094,6 +1189,7 @@ async function main() {
   emptyTemplate = $("empty").cloneNode(true);
   loadChats();
   showChat();
+  shareAll();
   wireMenus();
   $("new-chat").addEventListener("click", newChat);
   $("delete-chat").addEventListener("click", () => { deleteChat(); if (!deleteArmed) menu(null, false); });
@@ -1106,6 +1202,7 @@ async function main() {
   await listen("agent", (ev) => onAgent(ev.payload));
   await listen("brain", (ev) => { brain = ev.payload; renderStatus(); if (brain.state === "error") notice(brain.message); });
   await listen("talk", (ev) => talkState(ev.payload));
+  await listen("peer", (ev) => onPeer(ev.payload));
   await listen("opened", () => { opened = true; });
   await listen("notice", (ev) => notice(ev.payload));
 
@@ -1124,7 +1221,13 @@ async function main() {
   talkBtn.addEventListener("pointerup", () => call("talk", { down: false }).catch(() => {}));
   $("open-settings").addEventListener("click", () => { if (snap.settings.onboarded) { renderSettings(); showSheet(true); } });
 
-  if (snap.settings.onboarded) {
+  if (REMOTE) {
+    // A task under way when this page opened: its next steps go on below.
+    if (REMOTE.mirror.busy) { running = true; newLog(); }
+    showSheet(false);
+    refreshApps();
+    REMOTE.ready();
+  } else if (snap.settings.onboarded) {
     showSheet(false);
     refreshApps();
   } else {

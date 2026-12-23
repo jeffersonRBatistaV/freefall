@@ -42,6 +42,8 @@ pub struct Settings {
     pub learn: bool,
     /// Read replies aloud with a Windows voice.
     pub speak_replies: bool,
+    /// The panel answers a paired phone or computer on this network (remote.rs).
+    pub remote: bool,
     /// Push-to-talk shortcut, Tauri's accelerator syntax.
     pub shortcut: String,
     /// Show the companion where the agent is about to act.
@@ -69,6 +71,7 @@ impl Default for Settings {
             remember: true,
             learn: true,
             speak_replies: false,
+            remote: false,
             shortcut: "Control+Space".into(),
             companion: true,
             language: "auto".into(),

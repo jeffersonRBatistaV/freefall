@@ -23,6 +23,8 @@ freefall-windows = { path = "../windows" }
 freefall-client-core = { path = "../core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The link for a phone, as a QR code (remote.rs). No dependencies of its own.
+qrcodegen = "1.8"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-global-shortcut = "2"
 # One Freefall at a time: two would fight over the brain's port, the talk
@@ -35,6 +37,7 @@ features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Security_Credentials",
+    "Win32_System_SystemInformation",
     "Win32_UI_WindowsAndMessaging",
 ]
 

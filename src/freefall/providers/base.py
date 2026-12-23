@@ -26,6 +26,7 @@ from __future__ import annotations
 import math
 import re
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Protocol, Sequence, runtime_checkable
 
@@ -201,7 +202,36 @@ def unreadable_reply(exc: BaseException) -> bool:
     return "xml syntax error" in text or "tool call parsing failed" in text
 
 
-@dataclass
+class Meter:
+    """The tokens of every model call made inside `metered`: planning, but
+    also the checks, files and skills written on the side. Each vendor says
+    them in its StreamTiming; one that does not is counted as silent."""
+
+    def __init__(self) -> None:
+        self.calls: list[StreamTiming] = []
+
+    def take(self) -> dict | None:
+        """What the calls that ended since the last take used, or None."""
+        ended = [c for c in self.calls if c.done_at is not None]
+        # A call that was cut off never ends: its tokens, if any were said.
+        old = time.monotonic() - 600
+        ended += [c for c in self.calls if c.done_at is None and c.request_start < old]
+        self.calls = [c for c in self.calls if c not in ended]
+        ended = [c for c in ended if c.done_at is not None or c.input_tokens]
+        if not ended:
+            return None
+        return {
+            "calls": len(ended),
+            "in": sum(c.input_tokens or 0 for c in ended),
+            "out": sum(c.output_tokens or 0 for c in ended),
+            "silent": sum(c.input_tokens is None and c.output_tokens is None for c in ended),
+        }
+
+
+METER: ContextVar[Meter | None] = ContextVar("freefall_meter", default=None)
+
+
+@dataclass(eq=False)
 class StreamTiming:
     """Wall-clock marks (time.monotonic seconds) for one streamed request."""
 
@@ -214,6 +244,10 @@ class StreamTiming:
     # The reply stopped at the output token limit (max_tokens): its last
     # line may be cut in the middle, so the loop does not run it.
     truncated: bool = False
+
+    def __post_init__(self) -> None:
+        if (meter := METER.get()) is not None:
+            meter.calls.append(self)
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

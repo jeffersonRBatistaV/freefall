@@ -18,11 +18,13 @@ mod learned;
 mod moves;
 mod creds;
 mod memory;
+mod remote;
 mod settings;
+mod usage;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::Sender;
 
 use freefall_client_core::agent::{Command, Event};
@@ -67,6 +69,8 @@ struct Shared {
     chat: Mutex<String>,
     /// The request running now.
     current: Mutex<Option<memory::Current>>,
+    /// The same panel on a phone or another computer (remote.rs).
+    remote: Arc<remote::Hub>,
     /// The panel minimized itself for a task, and the bar shows (step_aside).
     stepped_aside: std::sync::atomic::AtomicBool,
 }
@@ -81,13 +85,9 @@ struct BrainStatus {
 }
 
 fn status(app: &AppHandle, state: &'static str, message: impl Into<String>) {
-    let _ = app.emit(
-        "brain",
-        BrainStatus {
-            state,
-            message: message.into(),
-        },
-    );
+    let now = BrainStatus { state, message: message.into() };
+    app.state::<Shared>().remote.publish("brain", serde_json::to_value(&now).unwrap_or_default());
+    let _ = app.emit("brain", now);
 }
 
 /// The brain's Python: the install's bundled one (`<install>\brain\python`,
@@ -299,6 +299,17 @@ fn forward(app: &AppHandle, event: Event) {
         }
     }
     track(app, &event);
+    if let Event::Label { label, detail: Some(d) } = &event
+        && label == "Tokens"
+        && let Ok(used) = serde_json::from_str(d)
+        && let Some(path) = usage_file()
+    {
+        let model = app.state::<Shared>().settings.lock().unwrap().provider.clone();
+        if let Err(e) = usage::add(&path, &today(), &model, &used) {
+            eprintln!("usage: {e}");
+        }
+    }
+    app.state::<Shared>().remote.publish("agent", serde_json::to_value(&event).unwrap_or_default());
     match &event {
         Event::Planned { x: Some(x), y: Some(y), line, .. } => companion(app, Some((*x, *y)), line),
         Event::Draw { drawing } => draw(app, drawing),
@@ -576,9 +587,27 @@ fn set_mode(
 
 /// A typed request. Opens a session first when there is none.
 #[tauri::command]
-fn send_text(app: AppHandle, state: State, text: String) -> Result<(), String> {
+fn send_text(app: AppHandle, text: String) -> Result<(), String> {
+    ask(&app, HERE, text)
+}
+
+/// The panel's own window, among the pages that show the same chats.
+const HERE: &str = "pc";
+
+/// Tell the other pages what one of them did.
+fn peers(app: &AppHandle, from: &str, mut what: serde_json::Value) {
+    what["from"] = from.into();
+    if from != HERE {
+        let _ = app.emit_to("main", "peer", &what);
+    }
+    app.state::<Shared>().remote.publish("peer", what);
+}
+
+fn ask(app: &AppHandle, from: &str, text: String) -> Result<(), String> {
+    peers(app, from, serde_json::json!({ "kind": "asked", "text": text }));
+    let state = app.state::<Shared>();
     if state.session.lock().unwrap().is_none() {
-        open_session(&app);
+        open_session(app);
     }
     {
         // Said while a task runs: it steers that task, so they are one
@@ -589,7 +618,7 @@ fn send_text(app: AppHandle, state: State, text: String) -> Result<(), String> {
             _ => *cur = Some(memory::Current { request: text.clone(), ..Default::default() }),
         }
     }
-    step_aside(&app);
+    step_aside(app);
     send(&state, Command::Text(text))
 }
 
@@ -751,12 +780,18 @@ async fn list_models(vendor: String, key: Option<String>) -> Result<serde_json::
 /// The chat the panel shows now. Its own requests lead the memory, and the
 /// brain drops the session's earlier tasks, which belong to the chat before.
 #[tauri::command]
-fn set_chat(state: State, id: String) -> Result<(), String> {
+fn set_chat(app: AppHandle, id: String) -> Result<(), String> {
+    show_chat(&app, HERE, id)
+}
+
+fn show_chat(app: &AppHandle, from: &str, id: String) -> Result<(), String> {
+    let state = app.state::<Shared>();
     let id: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(64).collect();
     if *state.chat.lock().unwrap() == id {
         return Ok(());
     }
-    *state.chat.lock().unwrap() = id;
+    *state.chat.lock().unwrap() = id.clone();
+    peers(app, from, serde_json::json!({ "kind": "chat", "id": id }));
     let s = state.settings.lock().unwrap().clone();
     let text = memory_text(&state, &s);
     let _ = send(&state, Command::MemoryReset(text));
@@ -765,7 +800,14 @@ fn set_chat(state: State, id: String) -> Result<(), String> {
 
 /// A deleted chat: its requests leave the memory.
 #[tauri::command]
-fn forget_chat(state: State, id: String) -> Result<(), String> {
+fn forget_chat(app: AppHandle, id: String) -> Result<(), String> {
+    drop_chat(&app, HERE, id)
+}
+
+fn drop_chat(app: &AppHandle, from: &str, id: String) -> Result<(), String> {
+    let state = app.state::<Shared>();
+    state.remote.drop_feed(&id);
+    peers(app, from, serde_json::json!({ "kind": "forgot", "id": id }));
     memory::forget_chat(&mut state.memory.lock().unwrap(), &id);
     let s = state.settings.lock().unwrap().clone();
     let text = memory_text(&state, &s);
@@ -814,18 +856,172 @@ fn learned_edit(kind: String, id: String, text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn confirm(app: AppHandle, state: State, id: String, approved: bool, always: Option<bool>) -> Result<(), String> {
+fn confirm(app: AppHandle, id: String, approved: bool, always: Option<bool>) -> Result<(), String> {
+    answer(&app, HERE, id, approved, always)
+}
+
+fn answer(app: &AppHandle, from: &str, id: String, approved: bool, always: Option<bool>) -> Result<(), String> {
+    peers(app, from, serde_json::json!({ "kind": "answered", "id": id }));
+    let state = app.state::<Shared>();
     // Allowed: the task goes on, so the panel steps aside again first, before
     // the allowed command runs and the next screen is taken.
     if approved {
-        step_aside(&app);
+        step_aside(app);
     }
     send(&state, Command::Confirm { id, approved, always: always == Some(true) })
 }
 
 #[tauri::command]
-fn consent(state: State, yes: bool) -> Result<(), String> {
-    send(&state, Command::Consent(yes))
+fn consent(app: AppHandle, yes: bool) -> Result<(), String> {
+    agree(&app, HERE, yes)
+}
+
+fn agree(app: &AppHandle, from: &str, yes: bool) -> Result<(), String> {
+    peers(app, from, serde_json::json!({ "kind": "answered", "id": "consent_needed" }));
+    send(&app.state::<Shared>(), Command::Consent(yes))
+}
+
+// ---- the same panel on a phone or another computer ----
+
+/// What a paired page asked for: the panel's own commands, named as there
+/// (remote::ALLOWED has the list).
+fn from_afar(app: &AppHandle, from: &str, cmd: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let text = |k: &str| args[k].as_str().unwrap_or_default().to_string();
+    let yes = |k: &str| args[k].as_bool() == Some(true);
+    let done = |r: Result<(), String>| r.map(|()| serde_json::Value::Null);
+    let value = |v: serde_json::Result<serde_json::Value>| v.map_err(|e| e.to_string());
+    match cmd {
+        "snapshot" => value(serde_json::to_value(snapshot(app.state::<Shared>()))),
+        "list_apps" => value(serde_json::to_value(list_apps())),
+        "set_mode" => {
+            let more = serde_json::from_value(args["moreApps"].clone()).ok();
+            done(set_mode(app.clone(), app.state::<Shared>(), text("mode"), text("privateApp"), yes("privateOnly"), more))
+                .inspect(|_| peers(app, from, serde_json::json!({ "kind": "settings" })))
+        }
+        "send_text" => done(ask(app, from, text("text"))),
+        "stop" => done(stop(app.state::<Shared>())),
+        "confirm" => done(answer(app, from, text("id"), yes("approved"), Some(yes("always")))),
+        "consent" => done(agree(app, from, yes("yes"))),
+        "set_chat" => done(show_chat(app, from, text("id"))),
+        "forget_chat" => done(drop_chat(app, from, text("id"))),
+        "files_undo" => value(serde_json::to_value(files_undo(text("id"))?)),
+        "learned_undo" => done(learned_undo(text("kind"), text("id"))),
+        _ => Err("unknown command".into()),
+    }
+}
+
+/// Where the web page listens. A test copy keeps to this computer
+/// (FREEFALL_REMOTE_AT), so Windows' firewall never asks anyone.
+fn remote_at() -> std::net::SocketAddr {
+    #[cfg(debug_assertions)]
+    if let Some(at) = std::env::var("FREEFALL_REMOTE_AT").ok().and_then(|a| a.parse().ok()) {
+        return at;
+    }
+    ([0, 0, 0, 0], remote::PORT).into()
+}
+
+/// The link's key. A test copy brings its own and leaves the saved one alone.
+fn remote_key() -> Option<String> {
+    #[cfg(debug_assertions)]
+    if let Ok(k) = std::env::var("FREEFALL_REMOTE_KEY") {
+        return Some(k);
+    }
+    creds::load(remote::KEY)
+}
+
+fn remote_start(app: &AppHandle) -> Result<(), String> {
+    let key = match remote_key() {
+        Some(k) => k,
+        None => {
+            let k: String = owner::random_hex()?.chars().take(32).collect();
+            creds::save(remote::KEY, &k)?;
+            k
+        }
+    };
+    let handle = app.clone();
+    let run: remote::Run = Arc::new(move |from, cmd, args| from_afar(&handle, from, cmd, args));
+    remote::start(app.state::<Shared>().remote.clone(), remote_at(), key, run).map(|_| ())
+}
+
+#[derive(Serialize)]
+struct RemoteInfo {
+    on: bool,
+    /// The link to open, with the key; empty with no local network.
+    link: String,
+    /// The link as a QR code: an SVG path, and its width in squares.
+    qr: String,
+    size: i32,
+}
+
+/// Settings > phone. The link is shown only here, on the computer itself.
+#[tauri::command]
+fn remote_info(state: State) -> RemoteInfo {
+    let on = state.remote.running();
+    let at = remote_at();
+    let ip = if at.ip().is_unspecified() { remote::address() } else { Some(at.ip()) };
+    let link = match (on, ip, remote_key()) {
+        (true, Some(ip), Some(key)) => format!("http://{ip}:{}/#k={key}", at.port()),
+        _ => String::new(),
+    };
+    let (qr, size) = remote::qr(&link).filter(|_| !link.is_empty()).unwrap_or_default();
+    RemoteInfo { on, link, qr, size }
+}
+
+/// `renew`: a new link; every page opened with the old one stops working.
+#[tauri::command]
+fn remote_set(app: AppHandle, state: State, on: bool, renew: bool) -> Result<RemoteInfo, String> {
+    state.remote.stop();
+    if renew {
+        creds::delete(remote::KEY);
+    }
+    if on {
+        remote_start(&app)?;
+    }
+    {
+        let mut s = state.settings.lock().unwrap();
+        s.remote = on;
+        settings::save(&s)?;
+    }
+    Ok(remote_info(state))
+}
+
+/// The panel's chats, kept in memory for a page that opens later.
+#[tauri::command]
+fn mirror_chats(state: State, chats: serde_json::Value) {
+    state.remote.keep_chats(chats);
+}
+
+#[tauri::command]
+fn mirror_feed(state: State, id: String, html: String) {
+    state.remote.keep_feed(id, html);
+}
+
+// ---- tokens ----
+
+fn usage_file() -> Option<PathBuf> {
+    Some(settings::dir()?.join("usage.json"))
+}
+
+#[cfg(windows)]
+fn today() -> String {
+    // SAFETY: no arguments.
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+}
+#[cfg(not(windows))]
+fn today() -> String {
+    String::new()
+}
+
+#[derive(Serialize)]
+struct Usage {
+    today: String,
+    days: usage::Days,
+}
+
+#[tauri::command]
+fn usage_list() -> Usage {
+    Usage { today: today(), days: usage_file().map(|p| usage::load(&p)).unwrap_or_default() }
 }
 
 #[tauri::command]
@@ -1155,6 +1351,11 @@ fn main() {
             learned_forget,
             learned_undo,
             learned_edit,
+            remote_info,
+            remote_set,
+            mirror_chats,
+            mirror_feed,
+            usage_list,
             list_models,
             set_chat,
             forget_chat,
@@ -1169,6 +1370,11 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             build_tray(&handle)?;
+            if handle.state::<Shared>().settings.lock().unwrap().remote
+                && let Err(e) = remote_start(&handle)
+            {
+                eprintln!("remote: {e}");
+            }
             if let Err(e) = build_overlay(&handle) {
                 eprintln!("companion overlay: {e}");
             }
@@ -1219,7 +1425,7 @@ fn main() {
                         } else if line == "/stop" {
                             let _ = send(&h.state::<Shared>(), Command::Stop);
                         } else {
-                            let _ = send_text(h.clone(), h.state::<Shared>(), line.to_string());
+                            let _ = send_text(h.clone(), line.to_string());
                         }
                     }
                 });

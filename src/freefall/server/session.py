@@ -36,6 +36,7 @@ from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..providers.base import Meter
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
@@ -268,6 +269,7 @@ class Session:
         self.cfg = cfg
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
+        self.meter = Meter()
         self.ring = FrameRing(cfg.ring_size)
         self._validated_jpeg: tuple[bytes, int, int] | None = None
         # task_ids: the brain's counter, shared by every session (Hub), so an
@@ -421,6 +423,11 @@ class Session:
         if self.ws is not None and payload:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
+
+    async def tell_tokens(self):
+        """What the model calls since the last time used, for the app to show and add up."""
+        if used := self.meter.take():
+            await self.emit("computer.label.updated", label="Tokens", detail=json.dumps(used))
 
     async def label(self, value):
         if value in ("Paused", "Listening"):
@@ -1208,9 +1215,15 @@ class Session:
             return
         if b.skill and not b.steers and wrong < 2:
             return  # it did its job
-        lesson = asyncio.create_task(self.write_lesson(b, t.title))
+        lesson = asyncio.create_task(self.lesson(b, t.title))
         self.lessons.add(lesson)
         lesson.add_done_callback(self.lessons.discard)
+
+    async def lesson(self, b, request):
+        try:
+            await self.write_lesson(b, request)
+        finally:
+            await self.tell_tokens()
 
     async def write_lesson(self, b, request):
         try:
@@ -1496,6 +1509,7 @@ class Session:
             await self.task_crashed(t, exc)
         self.tasks.done(t.id)
         self.current = None
+        await self.tell_tokens()
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
 

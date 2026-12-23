@@ -847,6 +847,7 @@ class SessionBrain(Brain):
     async def _turn(self, turn):
         result = await super()._turn(turn)
         await self.report_updates()
+        await self.executor.s.tell_tokens()
         return result
 
     async def run(self, task):

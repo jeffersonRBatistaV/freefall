@@ -162,6 +162,11 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// HMAC-SHA256(key, message) as lowercase hex.
+pub fn hmac_hex(key: &str, message: &str) -> String {
+    hex(&hmac_sha256(key.as_bytes(), message.as_bytes()))
+}
+
 fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     let mut block = [0u8; 64];
     if key.len() > 64 {
