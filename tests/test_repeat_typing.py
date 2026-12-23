@@ -10,7 +10,7 @@ from freefall.brain.loop import Brain
 def brain(changes):
     return SimpleNamespace(
         _turn_actions=[], _prev_actions=[], _repeat_streak=0, _refused_streak=0,
-        _refused_turn=False, _repeat_blocked=[], feedback=[], cfg=SimpleNamespace(guide=False, dry_run=False),
+        _refused_turn=False, _in_cell=False, _repeat_blocked=[], feedback=[], cfg=SimpleNamespace(guide=False, dry_run=False),
         _effective=[], _double_holds=0, _double_blocked=[], _double_held=[], _fields_typed=lambda: [], _field_went_wrong=lambda: False, _turn_cmds=[], _acted_last=False, _circling=False, _typed_ever=set(), _screens={}, _typed_turns={},
         _turn_typed=False, _turn_submits=False, _retyped=False, _prev_done=False, _done_summary=None,
         ring=SimpleNamespace(changes=changes), _moves_onward=lambda: False, _repeats_typing=lambda: False,

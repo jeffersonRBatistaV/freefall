@@ -225,6 +225,11 @@ pub fn frame_rect(screen: [f64; 4], region: [f64; 4], frame: [u32; 2]) -> [i64; 
     ]
 }
 
+/// Whether the element with this handle is `e` or under it.
+pub fn holds(e: &UiaElement, handle: usize) -> bool {
+    e.handle == handle || e.children.iter().any(|c| holds(c, handle))
+}
+
 /// The live element the session picked from the table: walked with the same
 /// rules as the table (other processes and password subtrees skipped), same
 /// role and names, rect within a pixel. None when it is gone.

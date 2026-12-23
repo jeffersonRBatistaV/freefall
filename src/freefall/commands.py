@@ -374,7 +374,9 @@ def parse_line(
     rest = m.group(2).strip()
     verb_raw = verb
     verb = VERB_ALIASES.get(verb, verb)
-    if verb == "cell" and m.group(1).islower() and re.fullmatch(r"[A-Za-z]{1,3}[1-9]\d{0,6}", rest):
+    if verb == "cell" and m.group(1).islower() and re.fullmatch(
+        r"[A-Za-z]{1,3}[1-9]\d{0,6}(:[A-Za-z]{1,3}[1-9]\d{0,6})?", rest
+    ):
         return Command("point", {"text": f"cell {rest.upper()}"}, f"cell {rest.upper()}", index)
     if verb not in VERBS:
         return None

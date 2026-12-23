@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::{AxAction, Backends, KEYS_ONLY};
 use crate::drawing::{self, Drawing};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
@@ -469,11 +469,13 @@ impl<T: Transport> Client<T> {
         self.b.capture.refresh();
         // The app's front window may be on another screen than the one it
         // started on: a dialog opens where the app last showed it.
-        if let CaptureScope::Private { display, binding, .. } = &mut self.cfg.scope
-            && let Some(now) =
-                privacy::private_display(*binding, &self.b.capture.displays(), &self.b.capture.windows())
-        {
-            *display = now;
+        if let CaptureScope::Private { display, binding, .. } = &mut self.cfg.scope {
+            // Not after a tooltip: its few pixels would be all there is to see.
+            let mut windows = self.b.capture.windows();
+            windows.retain(|w| w.owner != *binding || w.rect[2] >= 200.0 && w.rect[3] >= 100.0);
+            if let Some(now) = privacy::private_display(*binding, &self.b.capture.displays(), &windows) {
+                *display = now;
+            }
         }
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
@@ -1064,8 +1066,49 @@ impl<T: Transport> Client<T> {
         if now.enabled == Some(false) {
             return Err("element_disabled".into());
         }
-        let via = self.b.ax.act(target, &now, &action)?;
-        Ok(json!({ "via": via, "element": { "role": now.role, "title": now.title, "label": now.label } }))
+        match (self.b.ax.act(target, &now, &action), action) {
+            (Err(e), AxAction::Insert(text)) if e == KEYS_ONLY => self.type_keys(target, &now, &text, false),
+            (Err(e), AxAction::Replace(text)) if e == KEYS_ONLY => self.type_keys(target, &now, &text, true),
+            (via, _) => Ok(json!({
+                "via": via?, "element": { "role": now.role, "title": now.title, "label": now.label }
+            })),
+        }
+    }
+
+    /// Text into a field as from the keyboard: a click in it, to its end, its
+    /// old text away if it is replaced, the new one. Checked: the field must
+    /// hold it, unless a Return or Tab in it moved on.
+    fn type_keys(&mut self, target: TargetBinding, field: &AxElement, text: &str, replace: bool) -> Result<Value, String> {
+        const MAX_ERASED: usize = 500;
+        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let old = field.value.clone().unwrap_or_default();
+        let erase = if replace { old.chars().count() } else { 0 };
+        if erase > MAX_ERASED {
+            return Err("bad_command: the field did not take that text".into());
+        }
+        let done = self.click_middle(target, field, &m)?;
+        let key = |k: &str| plan::plan(&Line::Press { keys: vec![k.into()] }, &m);
+        let mut events = key("end")?;
+        let back = key("backspace")?;
+        for _ in 0..erase {
+            events.extend(back.iter().cloned());
+        }
+        if !text.is_empty() {
+            events.extend(plan::plan(&Line::Type { text: text.into() }, &m)?);
+        }
+        self.b.input.post(&events, self.cfg.mode, Some(target))?;
+        if text.contains(['\n', '\t']) {
+            return Ok(done);
+        }
+        let want = if replace { text.to_string() } else { format!("{old}{text}") };
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(60));
+            // Gone: the app moved on with it.
+            if self.find_field(target, field).map_or(true, |f| f.value.unwrap_or_default() == want) {
+                return Ok(done);
+            }
+        }
+        Err("bad_command: the field did not take that text".into())
     }
 
     /// Background: a click posted at the middle of an element.
@@ -1073,6 +1116,74 @@ impl<T: Transport> Client<T> {
         let line = Line::Click { x: e.x + e.w / 2, y: e.y + e.h / 2, button: lines::Button::Left, count: 1 };
         let via = self.b.input.post(&plan::plan(&line, m)?, self.cfg.mode, Some(target))?;
         Ok(json!({ "via": via, "element": { "role": e.role, "title": e.title, "label": e.label } }))
+    }
+
+    /// Choose an option as a person does: open the list, move to the option,
+    /// Return. For lists that ignore a value set from outside (LibreOffice's
+    /// answer with the new one and keep the old). Only what is seen marked is
+    /// accepted, and no key goes out unless the list is open: a Return or an
+    /// Escape without it would answer the dialog around it.
+    fn choose_with_keys(&mut self, target: TargetBinding, list: &AxElement, text: &str) -> Result<Value, String> {
+        const REFUSED: &str = "bad_command: the list did not take that text";
+        let want = text.trim().to_lowercase();
+        let is_it = |e: &AxElement| e.title.as_deref().is_some_and(|t| t.trim().to_lowercase() == want);
+        let marked = |e: &AxElement| e.value.as_deref() == Some("selected");
+        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let before = self.rows(target)?;
+        self.click_middle(target, list, &m)?;
+        let mut open: Vec<AxElement> = Vec::new();
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(80));
+            open = self.rows(target)?;
+            open.retain(|r| !before.iter().any(|b| (&b.title, b.x, b.y) == (&r.title, r.x, r.y)));
+            if !open.is_empty() {
+                break;
+            }
+        }
+        if open.is_empty() {
+            return Err(REFUSED.into());
+        }
+        let spot = (open.iter().position(marked), open.iter().position(is_it));
+        let line = match spot {
+            (Some(from), Some(to)) => {
+                let key = if to > from { "down" } else { "up" };
+                Some((Line::Press { keys: vec![key.into()] }, to.abs_diff(from)))
+            }
+            // Further down than the list shows: its first letters go there.
+            _ => Some((Line::Type { text: text.trim().into() }, 1)),
+        };
+        if let Some((line, times)) = line {
+            let events = plan::plan(&line, &m)?;
+            for _ in 0..times {
+                self.b.input.post(&events, self.cfg.mode, Some(target))?;
+            }
+        }
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(60));
+            open = self.rows(target)?;
+            if open.iter().any(|r| marked(r) && is_it(r)) {
+                let enter = plan::plan(&Line::Press { keys: vec!["return".into()] }, &m)?;
+                let via = self.b.input.post(&enter, self.cfg.mode, Some(target))?;
+                return Ok(json!({
+                    "via": via, "element": { "role": list.role, "title": list.title, "label": list.label }
+                }));
+            }
+        }
+        if open.iter().any(|r| !before.iter().any(|b| (&b.title, b.x, b.y) == (&r.title, r.x, r.y))) {
+            let close = plan::plan(&Line::Press { keys: vec!["escape".into()] }, &m)?;
+            self.b.input.post(&close, self.cfg.mode, Some(target))?;
+        }
+        Err(REFUSED.into())
+    }
+
+    /// The options and list rows on screen now, from top to bottom.
+    fn rows(&mut self, target: TargetBinding) -> Result<Vec<AxElement>, String> {
+        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let tree = self.b.ax.tree(target, m.region, m.frame)?;
+        let mut rows = privacy::element_table(&tree, target, m.frame).0;
+        rows.retain(|e| e.role == "row");
+        rows.sort_by_key(|e| (e.y, e.x));
+        Ok(rows)
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -1161,6 +1272,18 @@ impl<T: Transport> Client<T> {
                     && self.cfg.platform.as_deref() == Some("windows") =>
             {
                 return self.click_middle(target, &current, &m);
+            }
+            Err(e)
+                if e == "bad_command: the list did not take that text"
+                    && self.cfg.mode == Mode::Background
+                    && self.cfg.platform.as_deref() == Some("windows") =>
+            {
+                let Line::TypeElement { text, .. } = line else { return Err(e) };
+                return self.choose_with_keys(target, &current, text);
+            }
+            Err(e) if e == KEYS_ONLY => {
+                let Line::TypeElement { text, .. } = line else { return Err(e) };
+                return self.type_keys(target, &current, text, false);
             }
             other => other?,
         };

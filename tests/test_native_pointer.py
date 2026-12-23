@@ -110,3 +110,27 @@ def test_cell_goes_through_the_name_box():
     for text, still_open in (("12", True), ("12\\n", False)):
         b._last_cmd = Command("type", {"text": text.replace("\\n", chr(10))}, "type")
         assert b._cell_open() is still_open
+
+
+def test_a_range_is_a_cell_line_too():
+    from freefall.commands import parse_line
+
+    assert parse_line("cell a1:e7").args["text"] == "cell A1:E7"
+    assert parse_line("cell A1:") is None
+
+
+def test_two_turns_that_begin_with_a_cell_are_not_a_repeat(monkeypatch):
+    """The name box is clicked first in both: the second turn lost its cell."""
+    import asyncio
+
+    import test_brain
+    from freefall.brain import loop
+
+    monkeypatch.setattr(loop, "name_box", lambda table: ("A1", 80, 160))
+    turns = ['cell B2\ntype "a\\n"\n', 'cell D3\ntype "a\\n"\n', "cell B2:D3\nclick 5 5\n"]
+    brain, _provider, backend, _ = test_brain._live(turns, max_turns=3)
+    test_brain._screen_moves_after_each_action(brain)
+    asyncio.run(brain.run("fill the sheet"))
+    said = "".join(e.text or "" for e in backend.posted if e.kind == "unicode")
+    assert said.split() == ["B2", "a", "D3", "a", "B2:D3"]
+    assert not any("skipped" in line for line in brain.confirmed)

@@ -13,7 +13,7 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use freefall_client_core::backend::{Accessibility, AxAction};
+use freefall_client_core::backend::{Accessibility, AxAction, KEYS_ONLY};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -21,9 +21,9 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
+    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Descendants, TreeScope_Subtree, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_HelpTextPropertyId, UIA_ListItemControlTypeId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
+    UIA_HelpTextPropertyId, UIA_EditControlTypeId, UIA_ListItemControlTypeId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
     UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
     UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId, UIA_WindowIsModalPropertyId,
@@ -229,10 +229,19 @@ fn choose(uia: &IUIAutomation, live: &IUIAutomationElement, before: &str, text: 
             .and_then(|p| p.CurrentValue())
             .map(|v| v.to_string())
     };
+    // The box inside shows what is really chosen: LibreOffice answered "C" for
+    // the list, kept "A" inside, and sorted by the wrong column.
+    // SAFETY: a search and ValuePattern under the same live element.
+    let inside = || unsafe {
+        let edit = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_EditControlTypeId.0)).ok()?;
+        let field = live.FindFirst(TreeScope_Descendants, &edit).ok()?;
+        let p = field.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?;
+        p.CurrentValue().ok().map(|v| v.to_string())
+    };
     let took = || {
         for _ in 0..6 {
             // Unreadable or gone: the app took it (a page that moved on).
-            if value().map_or(true, |v| v != before) {
+            if value().map_or(true, |v| v != before && inside().is_none_or(|i| i == v)) {
                 return true;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -410,6 +419,14 @@ impl Accessibility for WinAx {
             None
         };
         let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        // LibreOffice shows a value set this way and goes on with the old one.
+        if matches!(act, UiaAct::SetValue(_))
+            && self.background
+            && e.control_type == uia::control::EDIT
+            && self.last.iter().any(|root| root.class_name.starts_with("SAL") && uia::holds(root, e.handle))
+        {
+            return Err(KEYS_ONLY.into());
+        }
         // SAFETY: pattern calls on a live element of the bound target.
         unsafe {
             match &act {

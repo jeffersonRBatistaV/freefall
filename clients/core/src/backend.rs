@@ -54,6 +54,9 @@ pub trait Accessibility {
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
 }
 
+/// An `Accessibility::act` answer: this field takes text from the keyboard only.
+pub const KEYS_ONLY: &str = "keys_only";
+
 pub trait Input {
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;

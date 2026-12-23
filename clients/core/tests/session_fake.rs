@@ -1306,4 +1306,124 @@ fn a_dialog_on_the_other_screen_is_seen() {
     assert_eq!(shown(&mut c, &mut brain), json!(2));
     windows.borrow_mut().remove(0);
     assert_eq!(shown(&mut c, &mut brain), json!(1), "back once it closed");
+    windows.borrow_mut().insert(0, win([-1200.0, 100.0, 80.0, 24.0]));
+    assert_eq!(shown(&mut c, &mut brain), json!(1), "a tooltip is not followed");
+}
+
+/// A drop-down that ignores a value set from outside: only a click opens it,
+/// arrows move the mark and Return takes it. `opens`: false for a dead one.
+struct KeysOnlyList {
+    posted: std::rc::Rc<std::cell::RefCell<Vec<(Mode, freefall_client_core::plan::PlannedEvent)>>>,
+    opens: bool,
+}
+impl freefall_client_core::backend::Accessibility for KeysOnlyList {
+    fn tree(&mut self, _: TargetBinding, _: [f64; 4], _: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        let events = format!("{:?}", self.posted.borrow()).to_lowercase();
+        let mut list = button("Column", [100, 100, 200, 20], true);
+        list.role = "combobox".into();
+        let mut tree = vec![list];
+        if self.opens && events.contains("mousedown") && !events.contains(r#"keydown { key: "return""#) {
+            let mark = events.matches(r#"keydown { key: "down""#).count();
+            for (i, name) in ["A", "B", "C", "D"].iter().enumerate() {
+                let mut row = button(name, [100, 130 + 20 * i as i64, 200, 20], true);
+                row.role = "row".into();
+                row.value = (i == mark).then(|| "selected".into());
+                tree.push(row);
+            }
+        }
+        Ok(tree)
+    }
+    fn act(
+        &mut self,
+        _: TargetBinding,
+        _: &freefall_client_core::protocol::AxElement,
+        _: &freefall_client_core::backend::AxAction,
+    ) -> Result<&'static str, String> {
+        Err("bad_command: the list did not take that text".into())
+    }
+}
+
+#[test]
+fn a_list_that_ignores_a_set_value_is_chosen_with_the_keys() {
+    for (opens, option, ok) in [(true, "C", true), (true, "Nope", false), (false, "C", false)] {
+        let (mut c, mut brain, handles) = session_of(Mode::Background, true, |cfg, b| {
+            cfg.platform = Some("windows".into());
+            let input = freefall_client_core::fakes::FakeInput::default();
+            b.ax = Box::new(KeysOnlyList { posted: input.posted.clone(), opens });
+            b.input = Box::new(input);
+        });
+        let _ = handles;
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        let table = brain.expect("ax.elements")["table"].clone();
+        let r = command(&mut brain, &mut c, json!([{
+            "cmd_id": "c1", "line": format!("type #1 \"{option}\""), "frame_seq": 1, "mode": "background",
+            "element": {"table": table, "n": 1}
+        }]));
+        assert_eq!(r[0]["ok"], json!(ok), "{option} {opens}: {r:?}");
+        if !ok {
+            assert_eq!(r[0]["error"], json!("bad_command: the list did not take that text"));
+        }
+    }
+}
+
+/// A field that takes only keys: a set value is answered with KEYS_ONLY.
+/// `deaf`: it ignores the keys too.
+struct KeysOnlyField {
+    posted: std::rc::Rc<std::cell::RefCell<Vec<(Mode, freefall_client_core::plan::PlannedEvent)>>>,
+    deaf: bool,
+}
+impl freefall_client_core::backend::Accessibility for KeysOnlyField {
+    fn tree(&mut self, _: TargetBinding, _: [f64; 4], _: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        use freefall_client_core::plan::PlannedEvent as E;
+        let mut value = String::from("$C$1");
+        for (_, e) in self.posted.borrow().iter().filter(|_| !self.deaf) {
+            match e {
+                E::KeyDown { key } if key == "backspace" => drop(value.pop()),
+                E::Unicode { text } => value.push_str(text),
+                _ => {}
+            }
+        }
+        let mut field = button("Data range:", [100, 100, 200, 20], true);
+        field.role = "field".into();
+        field.value = Some(value);
+        Ok(vec![field])
+    }
+    fn act(
+        &mut self,
+        _: TargetBinding,
+        _: &freefall_client_core::protocol::AxElement,
+        _: &freefall_client_core::backend::AxAction,
+    ) -> Result<&'static str, String> {
+        Err(freefall_client_core::backend::KEYS_ONLY.into())
+    }
+}
+
+#[test]
+fn a_field_that_takes_only_keys_is_typed_and_checked() {
+    for (replace, deaf, end) in [(true, false, "A1:C7"), (false, false, "$C$1A1:C7"), (true, true, "$C$1")] {
+        let (mut c, mut brain, _) = session_of(Mode::Background, true, |cfg, b| {
+            cfg.platform = Some("windows".into());
+            let input = freefall_client_core::fakes::FakeInput::default();
+            b.ax = Box::new(KeysOnlyField { posted: input.posted.clone(), deaf });
+            b.input = Box::new(input);
+        });
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        let table = brain.expect("ax.elements")["table"].clone();
+        let mut cmds = vec![json!({
+            "cmd_id": "c2", "line": "type #1 \"A1:C7\"", "frame_seq": 1, "mode": "background",
+            "element": {"table": table, "n": 1}
+        })];
+        if replace {
+            cmds.insert(0, json!({"cmd_id": "c1", "line": "press ctrl+a", "frame_seq": 1, "mode": "background"}));
+        }
+        let r = command(&mut brain, &mut c, json!(cmds)).pop().unwrap();
+        assert_eq!(r["ok"], json!(!deaf), "{end}: {r:?}");
+        if deaf {
+            assert_eq!(r["error"], json!("bad_command: the field did not take that text"));
+        }
+    }
 }

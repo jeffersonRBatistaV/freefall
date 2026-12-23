@@ -539,6 +539,8 @@ class Brain:
     # in its own _dispatch.
     stops_on_refused_line = True
 
+    _in_cell = False  # running the lines behind `cell B5`
+
     def __init__(
         self,
         *,
@@ -1596,7 +1598,8 @@ class Brain:
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
             return
-        if (cmd.verb in MUTATING or cmd.verb in draw.ALL_DRAW_VERBS) and self._repeats(cmd):
+        to_cell = cmd.verb == "point" and cmd.as_written.startswith("cell ")
+        if (cmd.verb in MUTATING or cmd.verb in draw.ALL_DRAW_VERBS or to_cell) and self._repeats(cmd):
             self._not_run(cmd)
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)
@@ -1920,7 +1923,7 @@ class Brain:
     async def _point(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
         """Hand one instruction to the pointer lane; gate and run each line it returns."""
         timing.extra["verdict"] = "allow"
-        cell = re.search(r"(?i)\bcell ([a-z]{1,3}[1-9]\d{0,6})\b", cmd.args["text"])
+        cell = re.search(r"(?i)\bcell ([a-z]{1,3}[1-9]\d{0,6}(?::[a-z]{1,3}[1-9]\d{0,6})?)\b", cmd.args["text"])
         box = name_box(self.table) if cell else None
         pointer = CellPointer(cell[1].upper(), box, self._cell_open()) if cell and box else self.pointer
         if pointer is None:
@@ -1951,6 +1954,7 @@ class Brain:
             now = self.clock.now()
             t = ActionTiming(timing.turn, timing.index, f"{line}  [point {sub_index}]", f.t, now, now, now, now)
             self.print(f"  point -> {line}")
+            self._in_cell = bool(cell and box)
             try:
                 await self._dispatch(sub, t, f)
             except Exception:
@@ -1959,6 +1963,8 @@ class Brain:
                 if self.stops_on_refused_line:
                     self.killswitch.trigger(f"{line} inside {cmd.raw} failed with an error")
                 raise
+            finally:
+                self._in_cell = False
             last = self.timings[-1] if self.timings else None
             ok = last is t and t.extra.get("verdict") != "deny" and not t.extra.get("error")
             if not ok and self.stops_on_refused_line:
@@ -1981,6 +1987,8 @@ class Brain:
         if result.status not in ("done", "pressed"):
             self.feedback.append(f"{cmd.raw} ended: {result.status} {result.detail}".strip())
             self._missed = cmd.as_written
+        else:
+            self._missed = ""  # a later one got there: what follows is for that place
         if result.status in ("error", "stopped"):
             timing.extra["error"] = f"point_{result.status}"
         self._log(
@@ -2199,7 +2207,8 @@ class Brain:
         if (box := name_box(table)) and not self.cfg.guide:
             self.feedback.append(
                 f"This is a spreadsheet and the selected cell is {box[0]}. To go to a cell write: cell D2 (exact; then "
-                "type what goes in it). Never click X Y on the grid: it lands on the wrong cell."
+                "type what goes in it). To select several, for a format, a sort or a chart: cell A1:E7. "
+                "Never click X Y or drag on the grid: it lands on the wrong cell."
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
@@ -2536,8 +2545,17 @@ class Brain:
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
         turns ran these same actions and this turn is starting a third copy."""
+        if self._in_cell:
+            # Each `cell` clicks the same box first: two turns in a row that
+            # begin with one were taken for the same action.
+            self._last_cmd = cmd
+            return False
         i = len(self._turn_actions)
         self._turn_actions.append(cmd.as_written)
+        if cmd.verb == "point" and cmd.as_written.startswith("cell "):
+            self._turn_cmds.append(cmd)
+            self._last_cmd = cmd
+            return False  # selecting changes nothing: what is typed after it counts
         if cmd.verb in ("type", "el_type"):  # parsed: `write` and `type"x"` count too
             self._turn_typed = True
             text = cmd.args.get("text", "")

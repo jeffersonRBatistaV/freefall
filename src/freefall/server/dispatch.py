@@ -416,6 +416,8 @@ DRIVE_RECOVERY_HINTS = {
     "bad_command: the field is read-only": "that field cannot be changed. Look for another way.",
     "bad_command: the list did not take that text": "it is a list to choose from. Press it with press #N to open "
     "it, then next turn press the option you want.",
+    "bad_command: the field did not take that text": "look at what the field holds now, then write press ctrl+a and "
+    "type #N with the whole text again.",
     "bad_command: could not read the current field value": "click the field, then type.",
     "bad_command: point outside the frame": "that point is outside the screenshot.",
     "bad_command: release Shift": "the user was holding a key. Nothing was typed: write the line again.",

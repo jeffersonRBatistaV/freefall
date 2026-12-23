@@ -310,17 +310,33 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
     // The front window is read first.
     let mut ranked: Vec<(usize, _)> = Vec::new();
     let mut seen = std::collections::HashMap::new();
+    // Windows in front that have controls. What they cover is not on the
+    // screenshot: of two open documents the list gave two "Data" menus, and
+    // the one behind sorted the wrong sheet. A window without controls (a
+    // tooltip, a clear layer over the app) covers nothing.
+    let mut covers: Vec<[i64; 4]> = Vec::new();
     for (window, r) in roots.iter().enumerate() {
         walk(r, binding, frame, None, false, &mut found);
+        let covered = |n: &AxNode| {
+            let (x, y) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
+            covers.iter().any(|c| x >= c[0] && y >= c[1] && x < c[0] + c[2] && y < c[1] + c[3])
+        };
+        let hides = r.role == "window" && found.iter().any(|f| f.0 == 0);
         for f in found.drain(..) {
             let n = f.1;
             let key = (&n.role, &n.title, &n.label, &n.placeholder, &n.id, &n.value, n.rect);
+            if !seen.contains_key(&key) && covered(n) {
+                continue;
+            }
             let at = *seen.entry(key).or_insert(ranked.len());
             if at == ranked.len() {
                 ranked.push((window, f));
             } else if ranked[at].1.2.is_none() {
                 ranked[at].1.2 = f.2; // what the gate reads about a dialog's button
             }
+        }
+        if hides {
+            covers.push(r.rect);
         }
     }
     let truncated = ranked.len() > MAX_ELEMENTS;
@@ -512,6 +528,24 @@ mod tests {
         let (table, _) = element_table(&[main, dialog], APP, [1000, 1000]);
         let open = table.iter().find(|e| e.title.as_deref() == Some("Open")).unwrap();
         assert!(open.dialog.is_some());
+    }
+
+    #[test]
+    fn what_a_window_in_front_covers_is_not_listed() {
+        let sheet = |name: &str, x: i64| {
+            let mut w = node("window", name, APP, [x, 0, 500, 500]);
+            w.children.push(node("menuitem", "Data", APP, [x + 300, 10, 40, 20]));
+            w.children.push(node("button", &format!("Close {name}"), APP, [x + 470, 10, 20, 20]));
+            w
+        };
+        let names = |roots: &[AxNode]| -> Vec<String> {
+            element_table(roots, APP, [1000, 1000]).0.into_iter().map(|e| e.title.unwrap()).collect()
+        };
+        let (front, behind) = (sheet("a", 0), sheet("b", 100));
+        assert_eq!(names(&[front.clone(), behind]), ["Data", "Close a", "Close b"], "one Data: the visible one");
+        // A tooltip or a clear layer over the app hides nothing.
+        let layer = node("window", "", APP, [0, 0, 1000, 1000]);
+        assert_eq!(names(&[layer, front]), ["Data", "Close a"]);
     }
 
     #[test]
