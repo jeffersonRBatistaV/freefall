@@ -220,3 +220,47 @@ def test_a_failing_writer_never_reaches_the_user(monkeypatch, tmp_path):
             assert st.skills() == []
 
     asyncio.run(run())
+
+
+def press(name, role="button"):
+    from freefall.commands import Command
+
+    el = {"id": 4, "role": role, "title": name, "x": 0, "y": 0, "w": 9, "h": 9}
+    return Command("el_press", {"id": 4, "element": el}, "press #4")
+
+
+@pytest.mark.parametrize("mine", [True, False])
+def test_a_ticked_step_is_not_asked_again_and_only_in_the_users_own_tasks(tmp_path, mine):
+    from freefall.safety.gate import Verdict
+    from freefall.server.dispatch import WireGate
+
+    async def run():
+        async with client() as (ws, s):
+            st = session_store(s, tmp_path)
+            s.target_app, s.current, s.cmd_id = "OUTLOOK.EXE", 1, "c1"
+            s.user_tasks = {1} if mine else set()
+            gate = WireGate(s, None)
+            sends = Verdict("confirm", 'target is button "Enviar"')
+
+            async def ask(name, answer, verdict=sends, **extra):
+                job = asyncio.create_task(gate.ask(press(name), verdict))
+                e = await until(ws, "confirm.request")
+                await send(ws, "confirm.reply", confirm_id=e["confirm_id"], approved=answer, **extra)
+                return e, await job
+
+            e, ok = await ask("Enviar", True)  # allowed once
+            assert ok and ("always" in e) == mine
+            e, ok = await ask("Enviar", False, always=True)  # a no is never "always"
+            assert not ok and not st.state()["allow"]
+            e, ok = await ask("Enviar", True, always=True)
+            assert ok
+            if not mine:  # not offered, so the client's word for it counts for nothing
+                assert not st.state()["allow"]
+                return
+            assert await asyncio.wait_for(gate.ask(press("Enviar"), sends), 1) is True
+            # Another button, and the same one when it asks for a graver reason.
+            assert (await ask("Enviar y cerrar sesión", False))[1] is False
+            e, _ = await ask("Enviar", False, Verdict("confirm", "always asks: payment", force=True))
+            assert "always" not in e
+
+    asyncio.run(run())
