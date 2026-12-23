@@ -272,6 +272,9 @@ pub struct Client<T: Transport> {
     refusals: Vec<InputRefusal>,
     /// Captures that failed in a row.
     failed_grabs: u32,
+    /// `open "screen left"`: this display is shown, until the window in use
+    /// is another one than it was then.
+    look_at: Option<(u32, Option<privacy::WindowInfo>)>,
 }
 
 fn secure_rects(nodes: &[privacy::AxNode], map: &Mapping, out: &mut Vec<[f64; 4]>) {
@@ -327,6 +330,7 @@ impl<T: Transport> Client<T> {
             secure: Vec::new(),
             refusals: Vec::new(),
             failed_grabs: 0,
+            look_at: None,
         }
     }
 
@@ -587,7 +591,12 @@ impl<T: Transport> Client<T> {
             && displays.len() > 1
         {
             let work = self.b.capture.work_window();
-            if let Some(now) = work.and_then(|w| privacy::private_display(w.owner, &displays, std::slice::from_ref(&w))) {
+            if self.look_at.as_ref().is_some_and(|(d, was)| *was != work || !displays.iter().any(|x| x.id == *d)) {
+                self.look_at = None;
+            }
+            if let Some((now, _)) = &self.look_at {
+                *display = *now;
+            } else if let Some(now) = work.and_then(|w| privacy::private_display(w.owner, &displays, std::slice::from_ref(&w))) {
                 *display = now;
             } else if !displays.iter().any(|d| d.id == *display) {
                 *display = displays[0].id; // unplugged
@@ -805,6 +814,8 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
+            // The next request is about the screen the user works on.
+            BrainEvent::TaskUpdated(t) if t.state != "active" => self.look_at = None,
             BrainEvent::TaskUpdated(_) | BrainEvent::Transcript(_) | BrainEvent::Live(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
@@ -1152,6 +1163,9 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
+        if let Some(side) = name.trim().strip_prefix("screen ") {
+            return self.look(side.trim());
+        }
         let forward = self.cfg.mode == Mode::Drive;
         let Some(launcher) = self.b.launcher.as_mut() else {
             return Err("bad_command: this client cannot open apps or folders yet".into());
@@ -1162,6 +1176,18 @@ impl<T: Transport> Client<T> {
             observed["opened_app"] = json!(app);
         }
         Ok(observed)
+    }
+
+    /// Show the brain the screen on that side of the one it sees. Nothing is
+    /// clicked or brought forward.
+    fn look(&mut self, side: &str) -> Result<Value, String> {
+        let from = self.cfg.scope.display();
+        let bounds = self.b.capture.display_bounds(from).ok_or("open_not_found")?;
+        let there = self.b.capture.displays().into_iter().find(|d| {
+            d.id != from && privacy::side(bounds, [d.origin[0], d.origin[1], d.width_pt, d.height_pt]) == side
+        });
+        self.look_at = Some((there.ok_or("open_not_found")?.id, self.b.capture.work_window()));
+        Ok(json!({ "via": "launch", "open": "screen" }))
     }
 
     /// Move a Private session to another app the user chose. From here on only

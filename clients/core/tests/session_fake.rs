@@ -157,6 +157,39 @@ fn full_screen_follows_the_window_in_use_to_the_other_screen() {
 }
 
 #[test]
+fn the_model_can_look_at_the_other_screen_until_the_user_works_elsewhere() {
+    let work = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let seen = work.clone();
+    let (mut c, mut brain, h) = session_of(Mode::Drive, false, move |cfg, b| {
+        cfg.drive_consent = true;
+        b.launcher = Some(Box::new(FindsOther));
+        let mut capture = fakes::FakeCapture::new();
+        capture.second =
+            Some(DisplayInfo { id: 2, width_pt: 1920.0, height_pt: 1080.0, scale: 1.0, origin: [-1920.0, 0.0] });
+        capture.work = seen;
+        b.capture = Box::new(capture);
+    });
+    let at = |x: f64| Some(WindowInfo { owner: APP, rect: [x, 100.0, 900.0, 600.0], on_screen: true });
+    *work.borrow_mut() = at(100.0);
+    let shown = |c: &mut Client<MemTransport>, brain: &mut Brain| {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect(ev::FRAME_META)["display"].clone()
+    };
+    let open = |side: &str, id: &str| json!([{"cmd_id": id, "line": format!("open \"screen {side}\""), "frame_seq": 1}]);
+    assert_eq!(shown(&mut c, &mut brain), 1);
+    let r = command(&mut brain, &mut c, open("left", "c1"));
+    assert_eq!(r[0]["observed"]["open"], "screen", "{r:?}");
+    assert_eq!((shown(&mut c, &mut brain), shown(&mut c, &mut brain)), (json!(2), json!(2)), "it stays there");
+    assert!(h.posted.borrow().is_empty(), "looking touches nothing");
+    // Another window in use: the picture follows it again.
+    *work.borrow_mut() = at(200.0);
+    assert_eq!(shown(&mut c, &mut brain), 1);
+    let r = command(&mut brain, &mut c, open("right", "c2"));
+    assert_eq!(r[0]["error"], "open_not_found", "no screen there");
+}
+
+#[test]
 fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert!(c.capture_once().unwrap());

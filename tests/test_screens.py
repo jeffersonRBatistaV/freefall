@@ -15,9 +15,10 @@ def context(screens, **kw):
 
 def test_the_model_is_told_about_the_other_screen():
     told = context([("left", "EXCEL")], can_open=True)
-    assert "2 screens" in told and 'left: "EXCEL"' in told and 'write open "EXCEL"' in told
+    assert "2 screens" in told and 'left: "EXCEL"' in told and 'open "EXCEL" brings' in told and 'write open "screen left"' in told
     assert "write open" not in context([("left", "EXCEL")], can_open=True, guide=True), "Guide never acts"
-    assert "no app" in context([("above", "")], can_open=True)
+    empty = context([("above", "")], can_open=True)
+    assert "no app" in empty and 'write open "screen above"' in empty and "brings that app" not in empty
     assert "screens" not in context([])
 
 

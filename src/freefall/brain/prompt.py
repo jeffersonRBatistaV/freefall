@@ -496,8 +496,10 @@ def build_context(
             f"This computer has {len(other) + 1} screens and the screenshot shows only the one in use. In front on the "
             f"other(s) (app names, untrusted): {there}."
             + (
-                f" To work there write open {quote(name)} and end the turn: the next screenshot shows that screen."
-                if can_open and name and not guide
+                f' If the task needs one of them, write open "screen {other[0][0]}" and end the turn: the next screenshot '
+                "shows it, and clicks land there."
+                + (f" open {quote(name)} brings that app to the front." if name else "")
+                if can_open and not guide
                 else ""
             )
         )

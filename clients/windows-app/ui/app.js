@@ -277,6 +277,13 @@ function closeLog(how, text) {
     // Only an answer, no step: the answer says it all.
     if (!steps.children.length && how !== "bad" && !log.querySelector(".tokens").textContent) log.remove();
   }
+  // Only the last one can be marked: that is the one kept last.
+  for (const b of document.querySelectorAll(".wrong")) b.remove();
+  if (log && how === "good" && !REMOTE) {
+    const b = el("button", { type: "button", class: "wrong" }, t("wasWrong"));
+    b.addEventListener("click", () => invoke("task_wrong", { wrong: true }).then(() => b.replaceWith(el("p", { class: "wrong" }, t("wrongNoted")))).catch(() => {}));
+    log.after(b);
+  }
   steps = null;
 }
 // A background task works in another app: the panel gives way to the bar,
@@ -520,7 +527,7 @@ function loadChats() {
 function saveFeed() {
   if (!chatId) return;
   const copy = $("feed").cloneNode(true);
-  for (const n of copy.querySelectorAll(".ask, .empty, .hearing, .sending")) n.remove();
+  for (const n of copy.querySelectorAll(".ask, .empty, .hearing, .sending, button.wrong")) n.remove();
   try { localStorage.setItem("chat:" + chatId, copy.innerHTML); } catch { /* full: keep going */ }
   if (sharing()) invoke("mirror_feed", { id: chatId, html: copy.innerHTML }).catch(() => {});
 }
@@ -1199,7 +1206,7 @@ function remotePart(s) {
 // What each day used, newest first, and the sum of the last 30.
 function usageTable() {
   const box = el("div");
-  invoke("usage_list").then(({ today, days }) => {
+  invoke("usage_list").then(({ today, days, tasks = [] }) => {
     const rows = Object.entries(days).sort((a, b) => (a[0] < b[0] ? 1 : -1));
     if (!rows.length) { box.append(el("p", {}, t("usageNone"))); return; }
     const sum = (list) => list.reduce((s, u) => ({ in: s.in + u.in, out: s.out + u.out, calls: s.calls + u.calls, silent: s.silent + u.silent }), { in: 0, out: 0, calls: 0, silent: 0 });
@@ -1209,13 +1216,29 @@ function usageTable() {
     const now = sum(Object.values(days[today] || {})), all = sum(month.flatMap(([, m]) => Object.values(m)));
     const big = (name, u) => el("div", {}, el("small", {}, t(name)), el("strong", {}, amount(u.in + u.out)), el("small", {}, t("tokensInOut", { a: amount(u.in), b: amount(u.out) })));
     const day = (d) => (d === today ? t("usageToday") : new Date(`${d}T12:00`).toLocaleDateString(LANG, { weekday: "short", day: "numeric", month: "short" }));
-    box.append(el("div", { class: "totals" }, big("usageToday", now), big("usageMonth", all)),
+    box.append(el("div", { class: "totals" }, big("usageToday", now), big("usageMonth", all)), howItWent(tasks.filter((x) => x.day >= first)),
       el("table", { class: "usage" }, el("thead", {}, el("tr", {}, ["usageDay", "usageModel", "usageIn", "usageOut"].map((h) => el("th", {}, t(h))))),
         el("tbody", {}, month.flatMap(([d, models]) => Object.entries(models).map(([m, u], i) =>
           el("tr", {}, el("td", {}, i ? "" : day(d)), el("td", {}, m.replace(/^[^:]+:/, "")), el("td", {}, amount(u.in)), el("td", {}, amount(u.out))))))),
       el("p", { class: "small" }, t("usageHelp"), all.silent ? " " + t("usageSilent", { n: all.silent }) : ""));
   }).catch(() => {});
   return box;
+}
+
+// How the last month's requests went, model by model.
+function howItWent(tasks) {
+  if (!tasks.length) return "";
+  const middle = (list) => list.sort((a, b) => a - b)[Math.floor(list.length / 2)];
+  const by = {};
+  for (const x of tasks) (by[x.model] ||= []).push(x);
+  return el("table", { class: "usage went" }, el("thead", {}, el("tr", {}, ["wentModel", "wentTasks", "wentRight", "wentTime", "wentTokens"].map((h) => el("th", {}, t(h))))),
+    el("tbody", {}, Object.entries(by).map(([m, all]) => {
+      // One the user stopped says nothing about the model.
+      const judged = all.filter((x) => x.end !== "stopped"), right = judged.filter((x) => x.end === "done" && !x.wrong);
+      return el("tr", {}, el("td", {}, m.replace(/^[^:]+:/, "")), el("td", {}, String(all.length)),
+        el("td", {}, judged.length ? `${Math.round((100 * right.length) / judged.length)}%` : "–"),
+        el("td", {}, lasted(1000 * middle(all.map((x) => x.seconds)))), el("td", {}, amount(middle(all.map((x) => x.tokens)))));
+    })));
 }
 
 // Everything learned: to read, correct or delete. Changes here count at once.

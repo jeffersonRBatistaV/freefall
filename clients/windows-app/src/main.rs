@@ -20,6 +20,7 @@ mod creds;
 mod memory;
 mod remote;
 mod settings;
+mod tasks;
 mod usage;
 
 use std::collections::BTreeMap;
@@ -78,6 +79,8 @@ struct Shared {
     chat: Mutex<String>,
     /// The request running now.
     current: Mutex<Option<memory::Current>>,
+    /// What the request under way has taken so far.
+    taking: Mutex<Option<tasks::Running>>,
     /// The same panel on a phone or another computer (remote.rs).
     remote: Arc<remote::Hub>,
     /// The panel minimized itself for a task, and the bar shows (step_aside).
@@ -312,6 +315,32 @@ fn track(app: &AppHandle, event: &Event) {
     }
 }
 
+/// Keep how long a request took, what it used and how it ended.
+fn measure(app: &AppHandle, event: &Event) {
+    let shared = app.state::<Shared>();
+    let end = match event {
+        Event::Task { state, .. } if state == "active" => {
+            shared.taking.lock().unwrap().get_or_insert_with(tasks::Running::new);
+            return;
+        }
+        Event::Task { state, .. } if state == "done" => "done",
+        Event::Task { state, .. } if state == "dismissed" => "stopped",
+        Event::Stopped => "stopped",
+        Event::Task { .. } | Event::Ended { .. } => "failed",
+        _ => return,
+    };
+    let Some(t) = shared.taking.lock().unwrap().take() else { return };
+    let (model, mode) = {
+        let s = shared.settings.lock().unwrap();
+        (s.provider.clone(), s.mode.clone())
+    };
+    if let Some(path) = tasks_file()
+        && let Err(e) = tasks::add(&path, t.ended(end, today(), model, mode))
+    {
+        eprintln!("tasks: {e}");
+    }
+}
+
 /// The panel stays over the other windows, except while a task works in them.
 fn on_top(app: &AppHandle, on: bool) {
     if let Some(w) = app.get_webview_window("main") {
@@ -335,10 +364,14 @@ fn forward(app: &AppHandle, event: Event) {
         && let Some(path) = usage_file()
     {
         let model = app.state::<Shared>().settings.lock().unwrap().provider.clone();
+        if let Some(t) = app.state::<Shared>().taking.lock().unwrap().as_mut() {
+            t.add(&used);
+        }
         if let Err(e) = usage::add(&path, &today(), &model, &used) {
             eprintln!("usage: {e}");
         }
     }
+    measure(app, &event);
     app.state::<Shared>().remote.publish("agent", serde_json::to_value(&event).unwrap_or_default());
     match &event {
         Event::Planned { x: Some(x), y: Some(y), line, .. } => companion(app, Some((*x, *y)), line),
@@ -1039,6 +1072,10 @@ fn mirror_feed(state: State, id: String, html: String) {
 
 // ---- tokens ----
 
+fn tasks_file() -> Option<PathBuf> {
+    Some(settings::dir()?.join("tasks.json"))
+}
+
 fn usage_file() -> Option<PathBuf> {
     Some(settings::dir()?.join("usage.json"))
 }
@@ -1058,11 +1095,18 @@ fn today() -> String {
 struct Usage {
     today: String,
     days: usage::Days,
+    tasks: Vec<tasks::Task>,
+}
+
+/// The user says whether the last request was right.
+#[tauri::command]
+fn task_wrong(wrong: bool) -> Result<(), String> {
+    tasks::mark(&tasks_file().ok_or("no settings folder")?, wrong)
 }
 
 #[tauri::command]
 fn usage_list() -> Usage {
-    Usage { today: today(), days: usage_file().map(|p| usage::load(&p)).unwrap_or_default() }
+    Usage { today: today(), days: usage_file().map(|p| usage::load(&p)).unwrap_or_default(), tasks: tasks_file().map(|p| tasks::load(&p)).unwrap_or_default() }
 }
 
 #[tauri::command]
@@ -1508,6 +1552,7 @@ fn main() {
             mirror_chats,
             mirror_feed,
             usage_list,
+            task_wrong,
             list_models,
             set_chat,
             forget_chat,
@@ -1575,6 +1620,8 @@ fn main() {
                                     eprintln!("clone: {e}");
                                 }
                             });
+                        } else if line == "/live" || line == "/live off" {
+                            let _ = live_mode(h.clone(), line == "/live");
                         } else if line == "/stop" {
                             let _ = send(&h.state::<Shared>(), Command::Stop);
                         } else {

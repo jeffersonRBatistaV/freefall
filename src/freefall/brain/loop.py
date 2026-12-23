@@ -1959,7 +1959,13 @@ class Brain:
                 self._noted = [*self._noted, frame][-MAX_PICTURES:]
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
-            if SCHEME.match(cmd.args["text"].strip()):
+            if res.opened_kind == "screen":
+                self._opened = None
+                self._switched = (res.posted_t or self.clock.now(), res.posted_client_t)
+                if self.elements is not None:
+                    self.elements.latest = None  # the other screen's controls
+                self.feedback.append("The screenshot shows that other screen now; coordinates are on it.")
+            elif SCHEME.match(cmd.args["text"].strip()):
                 self._opened = None
                 if cmd.args["text"].strip().lower().startswith("http"):
                     self._loading = self.clock.now()

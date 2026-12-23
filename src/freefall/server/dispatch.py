@@ -438,7 +438,7 @@ class WireSink(Executor):
 # unknown still stops the task, and so does every refusal in Drive mode, where
 # the real pointer and keyboard are in play.
 # What a client's `observed.open` may say an `open` opened (docs/PROTOCOL.md).
-OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
+OPEN_KINDS = frozenset({"app", "folder", "url", "draft", "screen"})
 
 RECOVERY_HINTS = {
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
