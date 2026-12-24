@@ -16,6 +16,7 @@ pub mod control {
     pub const HYPERLINK: i32 = 50005;
     pub const IMAGE: i32 = 50006;
     pub const LIST_ITEM: i32 = 50007;
+    pub const MENU_BAR: i32 = 50010;
     pub const MENU_ITEM: i32 = 50011;
     pub const RADIO_BUTTON: i32 = 50013;
     pub const SLIDER: i32 = 50015;
@@ -23,6 +24,7 @@ pub mod control {
     pub const TAB_ITEM: i32 = 50019;
     pub const TEXT: i32 = 50020;
     pub const TREE_ITEM: i32 = 50024;
+    pub const CUSTOM: i32 = 50025;
     pub const DATA_ITEM: i32 = 50029;
     pub const DOCUMENT: i32 = 50030;
     pub const SPLIT_BUTTON: i32 = 50031;
@@ -149,6 +151,21 @@ pub fn is_classic(class: &str, control: &str) -> bool {
         || (class.starts_with("WindowsForms") && class.split('.').nth(1).is_some_and(same))
 }
 
+/// A box that holds a date: the classic one, which takes only keys and is told
+/// as a pane, or WPF's, whose inner field has no name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateBox {
+    Classic,
+    Wpf,
+}
+
+pub fn date_box(e: &UiaElement) -> Option<DateBox> {
+    if is_classic(&e.class_name, "SysDateTimePick32") {
+        return Some(DateBox::Classic);
+    }
+    (e.class_name == "DatePicker" && e.control_type == control::CUSTOM).then_some(DateBox::Wpf)
+}
+
 /// The number a text gives a slider: "70", "70%", "12,5".
 pub fn slider_number(text: &str) -> Option<f64> {
     let t = text.trim().trim_end_matches('%').trim_end().replace(',', ".");
@@ -220,7 +237,7 @@ fn list_arrow(e: &UiaElement) -> bool {
 /// of any other process.
 pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode {
     AxNode {
-        role: role(e.control_type).to_string(),
+        role: if date_box(e).is_some() { "field" } else { role(e.control_type) }.to_string(),
         title: if list_arrow(e) { Some(format!("{} (arrow that opens its list)", e.name)) } else { non_empty(&e.name) },
         label: non_empty(&e.help_text),
         placeholder: None,
@@ -236,7 +253,7 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
         }),
         rect: e.rect,
         dialog: !e.is_password && is_dialog(e),
-        children: if e.is_password {
+        children: if e.is_password || date_box(e).is_some() {
             Vec::new()
         } else {
             e.children.iter().map(|c| to_ax(c, start_time)).collect()
@@ -274,6 +291,48 @@ pub fn frame_rect(screen: [f64; 4], region: [f64; 4], frame: [u32; 2]) -> [i64; 
 /// Whether the element with this handle is `e` or under it.
 pub fn holds(e: &UiaElement, handle: usize) -> bool {
     e.handle == handle || e.children.iter().any(|c| holds(c, handle))
+}
+
+/// The classic control of that class an item is in, and the item's place in it.
+pub fn classic_around(roots: &[UiaElement], handle: usize, class: &str) -> Option<(isize, usize)> {
+    roots.iter().find_map(|r| {
+        if r.native_window != 0 && is_classic(&r.class_name, class) {
+            let kind = r.children.iter().find(|c| c.handle == handle)?.control_type;
+            let place = r.children.iter().filter(|c| c.control_type == kind).position(|c| c.handle == handle)?;
+            return Some((r.native_window, place));
+        }
+        classic_around(&r.children, handle, class)
+    })
+}
+
+/// The window that draws a menu option or toolbar button of Windows Forms,
+/// which has none of its own. Not a menu's title: a press opens that one well.
+pub fn forms_strip(roots: &[UiaElement], handle: usize) -> Option<isize> {
+    fn walk(e: &UiaElement, handle: usize, window: isize) -> Option<isize> {
+        let window = match e.native_window {
+            0 => window,
+            w if e.class_name.starts_with("WindowsForms") => w,
+            _ => 0,
+        };
+        e.children.iter().find_map(|c| {
+            if c.handle == handle {
+                let item = matches!(c.control_type, control::MENU_ITEM | control::BUTTON) && e.control_type != control::MENU_BAR;
+                return (item && c.native_window == 0 && window != 0).then_some(window);
+            }
+            walk(c, handle, window)
+        })
+    }
+    roots.iter().find_map(|r| walk(r, handle, 0))
+}
+
+/// Is this the text of a number box, one with up and down arrows? It holds one
+/// number: "12" typed into the one that says 5 is 12, not 512.
+pub fn in_number_box(roots: &[UiaElement], handle: usize) -> bool {
+    roots.iter().any(|r| {
+        let mine = r.children.iter().any(|c| c.handle == handle);
+        (mine && (r.control_type == control::SPINNER || r.children.iter().any(|c| c.control_type == control::SPINNER && c.handle != handle)))
+            || in_number_box(&r.children, handle)
+    })
 }
 
 /// The live element the session picked from the table: walked with the same
@@ -782,6 +841,42 @@ mod tests {
         assert!(is_classic("ComboBox", "COMBOBOX") && is_classic("TComboBox", "ComboBox"));
         assert!(is_classic("WindowsForms10.COMBOBOX.app.0.bb8560_r6_ad1", "ComboBox"));
         assert!(!is_classic("WindowsForms10.Window.8.app.0.EDIT", "Edit") && !is_classic("ComboBoxEx32", "ComboBox"));
+    }
+
+    #[test]
+    fn a_tab_is_found_by_its_place_in_the_control() {
+        let item = |handle, control_type| UiaElement { handle, control_type, ..Default::default() };
+        let tabs = UiaElement {
+            native_window: 9,
+            class_name: "WindowsForms10.SysTabControl32.app.0.1".into(),
+            children: vec![item(3, control::WINDOW), item(4, control::TAB_ITEM), item(5, control::TAB_ITEM)],
+            ..Default::default()
+        };
+        let top = [UiaElement { handle: 1, children: vec![tabs], ..Default::default() }];
+        assert_eq!(classic_around(&top, 5, "SysTabControl32"), Some((9, 1)));
+        assert_eq!(classic_around(&top, 5, "ListBox"), None);
+        assert_eq!(classic_around(&top, 7, "SysTabControl32"), None);
+    }
+
+    #[test]
+    fn a_number_box_takes_one_number() {
+        let item = |handle, control_type| UiaElement { handle, control_type, ..Default::default() };
+        let of = |kind, children| [UiaElement { handle: 1, control_type: kind, children, ..Default::default() }];
+        assert!(in_number_box(&of(control::SPINNER, vec![item(2, control::EDIT)]), 2));
+        assert!(in_number_box(&of(control::COMBO_BOX, vec![item(3, control::SPINNER), item(2, control::EDIT)]), 2));
+        assert!(!in_number_box(&of(control::WINDOW, vec![item(2, control::EDIT)]), 2));
+    }
+
+    #[test]
+    fn an_option_of_a_forms_menu_is_clicked_in_the_window_that_draws_it() {
+        let item = UiaElement { handle: 2, control_type: control::MENU_ITEM, ..Default::default() };
+        let of = |class: &str, kind| {
+            [UiaElement { handle: 1, native_window: 9, class_name: class.into(), control_type: kind, children: vec![item.clone()], ..Default::default() }]
+        };
+        let forms = "WindowsForms10.Window.8.app.0.1";
+        assert_eq!(forms_strip(&of(forms, 50009), 2), Some(9));
+        assert_eq!(forms_strip(&of(forms, control::MENU_BAR), 2), None);
+        assert_eq!(forms_strip(&of("Notepad", 50009), 2), None);
     }
 
     #[test]

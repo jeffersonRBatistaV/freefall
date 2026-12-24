@@ -16,10 +16,11 @@
 use freefall_client_core::backend::{named_option, Accessibility, AxAction, KEYS_ONLY, NO_OPTION};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+    CUIAutomation, CUIAutomation8, ExpandCollapseState_Collapsed, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
     IUIAutomationRangeValuePattern, IUIAutomationTextPattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, UIA_TextPatternId, IUIAutomationTogglePattern, IUIAutomationValuePattern, UIA_RangeValuePatternId, TreeScope_Descendants, TreeScope_Subtree, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
@@ -27,15 +28,17 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Controls::{COMBOBOXINFO, GetComboBoxInfo};
+use windows::Win32::UI::Controls::{COMBOBOXINFO, GetComboBoxInfo, TCM_SETCURFOCUS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CB_GETCURSEL, CBN_EDITCHANGE, CBN_EDITUPDATE, CBN_SELCHANGE, CBN_SELENDOK, EN_CHANGE, GA_ROOT, GetAncestor, GetDlgCtrlID, GetForegroundWindow, GetParent,
-    GetWindowThreadProcessId, IsChild, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COMMAND, WM_NULL,
+    BM_CLICK, GetClientRect, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, CB_GETCURSEL, CBN_EDITCHANGE, CBN_EDITUPDATE, CBN_SELCHANGE, CBN_SELENDOK, EN_CHANGE, GA_ROOT, LBN_SELCHANGE, GetAncestor, GetDlgCtrlID, GetForegroundWindow, GetParent,
+    GetWindowThreadProcessId, IsChild, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COMMAND, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP, WM_NULL, PostMessageW,
 };
-use windows::core::{Interface, BSTR};
+use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SMONTHNAME1, LOCALE_SSHORTDATE};
+use windows::core::{BSTR, Interface, PCWSTR};
 
 use super::probe;
+use crate::dates;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
 use crate::winlist;
 
@@ -110,6 +113,8 @@ pub struct WinAx {
     helper: Option<(u32, u32)>,
     /// Time this read spent on what the cells of tables say.
     cells: std::time::Duration,
+    /// How this user writes dates.
+    style: dates::Style,
 }
 
 /// How long one read or action waits for an app that does not answer.
@@ -155,6 +160,7 @@ impl WinAx {
                 last: Vec::new(),
                 helper: None,
                 cells: std::time::Duration::ZERO,
+                style: date_style(),
             })
         }
     }
@@ -198,6 +204,10 @@ impl WinAx {
                 && let Ok(v) = p.CurrentValue()
             {
                 out.value = Some(uia::clip_value(&v.to_string()));
+            }
+            if let Some(kind) = uia::date_box(&out).filter(|_| !is_password && !under_password) {
+                let said = date_text(e, kind);
+                out.value = Some(dates::parse(&said, &self.style).map_or(said, |d| d.to_string()));
             }
             if uia::reads_cell(control_type, is_password, under_password)
                 && self.cells < CELLS_WITHIN
@@ -389,6 +399,134 @@ fn press(live: &IUIAutomationElement, act: UiaAct) -> windows::core::Result<()> 
     answer.recv_timeout(ANSWERS_WITHIN).unwrap_or(Ok(()))
 }
 
+/// A click as messages on something a window draws itself. False when it is
+/// not there to be clicked: nothing was sent.
+fn click_in(live: &IUIAutomationElement, h: HWND) -> bool {
+    // SAFETY: plain queries, and messages without pointers to a window of the target.
+    unsafe {
+        let Ok(r) = live.CurrentBoundingRectangle() else { return false };
+        let mut p = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+        let mut inside = RECT::default();
+        if r.right <= r.left || !ScreenToClient(h, &mut p).as_bool() || GetClientRect(h, &mut inside).is_err() {
+            return false;
+        }
+        if p.x < 0 || p.y < 0 || p.x >= inside.right || p.y >= inside.bottom {
+            return false;
+        }
+        let at = LPARAM(((p.y as isize) << 16) | p.x as isize);
+        PostMessageW(Some(h), WM_MOUSEMOVE, WPARAM(0), at).is_ok()
+            && PostMessageW(Some(h), WM_LBUTTONDOWN, WPARAM(1), at).is_ok()
+            && PostMessageW(Some(h), WM_LBUTTONUP, WPARAM(0), at).is_ok()
+    }
+}
+
+/// A menu told to open that is still closed: WPF shuts it when its window is
+/// not the active one.
+fn stays_shut(live: &IUIAutomationElement) -> bool {
+    for _ in 0..6 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // SAFETY: pattern calls on a live element of the bound target.
+        let state = unsafe {
+            live.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).and_then(|p| p.CurrentExpandCollapseState())
+        };
+        if !state.is_ok_and(|s| s == ExpandCollapseState_Collapsed) {
+            return false;
+        }
+    }
+    true
+}
+
+fn date_style() -> dates::Style {
+    let info = |kind: u32| {
+        let mut buf = [0u16; 80];
+        // SAFETY: a plain query into a buffer of its length; None is the user's locale.
+        let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), kind, Some(&mut buf)) } as usize;
+        String::from_utf16_lossy(&buf[..n.saturating_sub(1)])
+    };
+    dates::Style::new(&info(LOCALE_SSHORTDATE), (0..12).map(|i| info(LOCALE_SMONTHNAME1 + i)).collect())
+}
+
+fn date_text(live: &IUIAutomationElement, kind: uia::DateBox) -> String {
+    // SAFETY: a pattern read, or WM_GETTEXT into a buffer of the length told,
+    // on a live element of the bound target.
+    unsafe {
+        if kind == uia::DateBox::Wpf {
+            // "1/1/2026 12:00:00 AM": the time is not shown.
+            let value = live.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|p| p.CurrentValue());
+            return value.map(|v| v.to_string().split(' ').next().unwrap_or_default().to_string()).unwrap_or_default();
+        }
+        let Ok(h) = live.CurrentNativeWindowHandle() else { return String::new() };
+        let mut buf = [0u16; 128];
+        let mut n = 0usize;
+        SendMessageTimeoutW(h, WM_GETTEXT, WPARAM(buf.len()), LPARAM(buf.as_mut_ptr() as isize), SMTO_ABORTIFHUNG, 500, Some(&mut n));
+        String::from_utf16_lossy(&buf[..n.min(buf.len())])
+    }
+}
+
+/// A date into a date box. The classic one takes no text: its parts are typed
+/// one by one. Which part has the caret is told by what an arrow changes, so
+/// it works however the program shows its dates.
+fn set_date(live: &IUIAutomationElement, kind: uia::DateBox, text: &str, style: &dates::Style, background: bool) -> Result<&'static str, String> {
+    const UP: usize = 0x26;
+    const RIGHT: usize = 0x27;
+    let want = dates::parse(text, style).ok_or("bad_command: write the date as 2026-03-15")?;
+    let mut style = style.clone();
+    if kind == uia::DateBox::Wpf {
+        // SAFETY: ValuePattern on a live element of the bound target.
+        unsafe { live.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|p| p.SetValue(&BSTR::from(want.to_string()))) }
+            .map_err(act_error)?;
+        let now = dates::parse(&date_text(live, kind), &style);
+        return if now == Some(want) { Ok("ax-value") } else { Err("bad_command: the box did not take that date".into()) };
+    }
+    focus(live, background).map_err(act_error)?;
+    // SAFETY: a plain query on a live element.
+    let h = unsafe { live.CurrentNativeWindowHandle() }.map_err(act_error)?;
+    let keys = |keys: &[usize]| {
+        for k in keys {
+            let arrow = if *k < 0x30 { 1 << 24 } else { 0 };
+            // SAFETY: messages without pointers to a window of the target.
+            unsafe {
+                let _ = PostMessageW(Some(h), WM_KEYDOWN, WPARAM(*k), LPARAM(1 | arrow));
+                let _ = PostMessageW(Some(h), WM_KEYUP, WPARAM(*k), LPARAM(0xC000_0001 | arrow));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        date_text(live, kind)
+    };
+    let digits = |s: String| s.bytes().map(|b| b as usize).collect::<Vec<_>>();
+    let has_13 = |s: &str| s.split(|c: char| !c.is_ascii_digit()).any(|n| n == "13");
+    let mut sure = false;
+    for _ in 0..14 {
+        let shown = date_text(live, kind);
+        let now = dates::parse(&shown, &style).ok_or("bad_command: this box does not show a whole date: click its parts and type each")?;
+        if now == want && sure {
+            return Ok("ax-value");
+        }
+        let after = keys(&[UP]);
+        let part = dates::parse(&after, &style).and_then(|a| dates::changed(now, a));
+        if let Some(p @ (dates::Part::Month | dates::Part::Day)) = part
+            && !sure
+        {
+            // Only a day can be 13: 5/3 may be written either way here.
+            let took = has_13(&keys(&[0x31, 0x33, RIGHT, 0x25]));
+            sure = true;
+            if took != (p == dates::Part::Day) {
+                style.day_first = !style.day_first;
+            }
+            continue;
+        }
+        match part {
+            Some(dates::Part::Year) => keys(&digits(format!("{:04}", want.y))),
+            Some(dates::Part::Month) => keys(&digits(want.m.to_string())),
+            Some(dates::Part::Day) => keys(&digits(want.d.to_string())),
+            None => String::new(), // the name of the day, or a limit
+        };
+        keys(&[RIGHT]);
+    }
+    let now = date_text(live, kind);
+    Err(format!("bad_command: the box did not take that date, it shows {now}"))
+}
+
 /// A slider to a value. Text was added to the value it had, as in a field:
 /// "70" on one at 50 made 5070, which it took as its maximum, 100.
 fn slide(live: &IUIAutomationElement, text: &str) -> Result<&'static str, String> {
@@ -520,6 +658,8 @@ fn tell_window(h: HWND, pid: u32) {
         (parent(h), &[CBN_EDITUPDATE, CBN_EDITCHANGE])
     } else if is(h, "Edit") {
         (h, &[EN_CHANGE])
+    } else if is(h, "ListBox") {
+        (h, &[LBN_SELCHANGE])
     } else if !is(h, "ComboBox") {
         return;
     } else if send(h, CB_GETCURSEL, 0, 0).is_some_and(|i| i as i32 >= 0) {
@@ -612,7 +752,12 @@ impl Accessibility for WinAx {
             .map(|(hwnd, _)| (hwnd, probe::class_name(probe::hwnd(hwnd))))
             .collect();
         let classes: Vec<(isize, &str)> = classes.iter().map(|(h, c)| (*h, c.as_str())).collect();
+        let began = std::time::Instant::now();
         for hwnd in winlist::ax_windows(&classes) {
+            // One window that does not answer is waited for, not each of them.
+            if began.elapsed().as_millis() >= u128::from(GIVES_UP_MS) {
+                break;
+            }
             // A Store app is read from its CoreWindow: the frame around it
             // belongs to the frame host, and to_ax drops other processes' nodes.
             let (pid, root_hwnd) = probe::owner_of(probe::hwnd(hwnd));
@@ -668,6 +813,11 @@ impl Accessibility for WinAx {
         {
             return slide(&live, text);
         }
+        if let Some(kind) = uia::date_box(&e).filter(|_| !e.is_password)
+            && let AxAction::Insert(text) | AxAction::Replace(text) = action
+        {
+            return set_date(&live, kind, text, &self.style, self.background);
+        }
         // The current text, to append to (never read for a password field:
         // plan_act refuses those before anything is read or written).
         let current = if matches!(action, AxAction::Insert(_) | AxAction::Replace(_)) && !e.is_password {
@@ -686,7 +836,15 @@ impl Accessibility for WinAx {
         } else {
             None
         };
-        let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        let number = matches!(action, AxAction::Insert(_)) && uia::in_number_box(&self.last, e.handle);
+        let current = if number { Some(String::new()) } else { current };
+        let mut act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        // Windows Forms gives the options of a list box a press that is a
+        // double click and chooses nothing.
+        let list = uia::classic_around(&self.last, e.handle, "ListBox").map(|(list, _)| probe::hwnd(list));
+        if list.is_some() && matches!(act, UiaAct::Invoke) && e.patterns.selection_item {
+            act = UiaAct::Select;
+        }
         let in_libreoffice = self.last.iter().any(|r| r.class_name.starts_with("SAL") && uia::holds(r, e.handle));
         // LibreOffice shows a value set this way and goes on with the old one.
         if matches!(act, UiaAct::SetValue(_))
@@ -720,11 +878,56 @@ impl Accessibility for WinAx {
             }
             return Ok(act.via());
         }
+        // A Windows Forms button runs what it does inside the call that presses
+        // it: when that opens a dialog, nothing of the program can be read until
+        // it closes. The same press as a message returns at once.
+        if matches!(act, UiaAct::Invoke)
+            && e.is_enabled
+            && e.control_type == uia::control::BUTTON
+            && e.class_name.starts_with("WindowsForms")
+            && uia::is_classic(&e.class_name, "Button")
+        {
+            // SAFETY: a message without pointers to a window of the target.
+            if unsafe { PostMessageW(Some(probe::hwnd(e.native_window)), BM_CLICK, WPARAM(0), LPARAM(0)) }.is_ok() {
+                return Ok(act.via());
+            }
+        }
+        // The same for the options of its menus and toolbars ("Open...").
+        if matches!(act, UiaAct::Invoke)
+            && e.is_enabled
+            && let Some(strip) = uia::forms_strip(&self.last, e.handle)
+        {
+            // An open menu is told as part of its bar and drawn by a window of its own.
+            let windows = probe::windows();
+            let open = winlist::paint_order(&windows, target).into_iter().rev().map(|(h, _)| h).filter(|h| {
+                *h != strip && !self.last.iter().any(|r| r.native_window == *h && uia::holds(r, e.handle)) && probe::class_name(probe::hwnd(*h)).starts_with("WindowsForms")
+            });
+            if std::iter::once(strip).chain(open).any(|h| click_in(&live, probe::hwnd(h))) {
+                return Ok(act.via());
+            }
+        }
+        // Selecting a classic tab lit it and left the old page: the control
+        // tells its program only when the choice moves as with the keyboard.
+        if matches!(act, UiaAct::Select)
+            && e.control_type == uia::control::TAB_ITEM
+            && let Some((tabs, place)) = uia::classic_around(&self.last, e.handle, "SysTabControl32")
+        {
+            let mut out = 0usize;
+            // SAFETY: a message without pointers to a window of the target.
+            let sent = unsafe { SendMessageTimeoutW(probe::hwnd(tabs), TCM_SETCURFOCUS, WPARAM(place), LPARAM(0), SMTO_ABORTIFHUNG, 2000, Some(&mut out)) };
+            if sent.0 != 0 {
+                return Ok(act.via());
+            }
+        }
         // SAFETY: pattern calls on a live element of the bound target.
         unsafe {
             match &act {
                 UiaAct::Invoke | UiaAct::Toggle | UiaAct::Select | UiaAct::Expand | UiaAct::DefaultAction => {
-                    press(&live, act.clone())
+                    let done = press(&live, act.clone());
+                    if self.background && matches!(act, UiaAct::Expand) && e.control_type == uia::control::MENU_ITEM && done.is_ok() && stays_shut(&live) {
+                        return Err("bad_command: this menu opens only while its program is in front, which Background never does: look for a button or tab that does the same, or tell the user to use Drive mode".into());
+                    }
+                    done
                 }
                 UiaAct::Focus => focus(&live, self.background),
                 UiaAct::SetValue(v) => {
@@ -742,6 +945,15 @@ impl Accessibility for WinAx {
             && !text.is_empty()
         {
             choose(&self.uia, &live, current.as_deref().unwrap_or_default(), text, !in_libreoffice, target.pid as u32)?;
+        }
+        if matches!(act, UiaAct::Select)
+            && let Some(list) = list
+        {
+            tell_window(list, target.pid as u32);
+        }
+        // What a branch holds is seen, and can be pressed, only once it is open.
+        if matches!(act, UiaAct::Select) && e.control_type == uia::control::TREE_ITEM && e.patterns.expand_collapse {
+            let _ = press(&live, UiaAct::Expand);
         }
         if matches!(act, UiaAct::SetValue(_)) {
             tell(&live, target.pid as u32);
@@ -766,7 +978,7 @@ mod notice_tests {
     use windows::Win32::Foundation::LRESULT;
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::*;
-    use windows::core::{PCWSTR, w};
+    use windows::core::w;
 
     thread_local! {
         static HEARD: RefCell<Vec<(u32, u32)>> = const { RefCell::new(Vec::new()) };
@@ -794,6 +1006,7 @@ mod notice_tests {
             let kind = make(w!("COMBOBOX"), WS_CHILD.0 | CBS_DROPDOWNLIST as u32, Some(top), 7);
             let name = make(w!("COMBOBOX"), WS_CHILD.0 | CBS_DROPDOWN as u32, Some(top), 8);
             let plain = make(w!("EDIT"), WS_CHILD.0, Some(top), 9);
+            let list = make(w!("LISTBOX"), WS_CHILD.0, Some(top), 10);
             let text = LPARAM(w!("Excel 2007").0 as isize);
             SendMessageW(kind, CB_ADDSTRING, None, Some(text));
             SendMessageW(kind, CB_SETCURSEL, Some(WPARAM(0)), None);
@@ -808,6 +1021,7 @@ mod notice_tests {
             assert_eq!(heard(edit, me), [(8, CBN_EDITUPDATE), (8, CBN_EDITCHANGE)]);
             assert_eq!(heard(name, me), [(8, CBN_EDITUPDATE), (8, CBN_EDITCHANGE)]);
             assert_eq!(heard(plain, me), [(9, EN_CHANGE)]);
+            assert_eq!(heard(list, me), [(10, LBN_SELCHANGE)]);
             assert_eq!(heard(top, me), [], "only for the classic controls");
             assert_eq!(heard(kind, me + 1), [], "never to another program");
             DestroyWindow(top).unwrap();

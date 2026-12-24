@@ -238,6 +238,30 @@ CASES = {
     ),
 }
 
+# One of each control: what the program heard is what counts.
+for _name in ("controles", "controles_wpf"):
+    CASES[_name] = (
+        "en Controles exporta, y pon la fecha 15/03/2026, cantidad 12, urgente, Lugo, la nota y la carpeta Marzo, y vacía el filtro",
+        [
+            'open "Controles"',
+            'press {menuitem "Archivo"}',
+            *(() if _name.endswith("wpf") else ('press {menuitem "Exportar"}',)),  # WPF opens no menu behind another window
+            'type {field "Fecha} "2026-03-15"',
+            'type {field "Cantidad} "12"\npress {radio "Urgente"}\npress {row "Lugo"}\ntype {field "Notas} "Llamar antes"',
+            'press {tab "Avanzado"}',
+            'press {row "Facturas"}',
+            'press {row "Marzo"}',
+            'press {button "Vaciar filtro"}',
+            'press {button "Yes"}',
+            *(() if _name.endswith("wpf") else ('press {menuitem "Archivo"}', 'press {menuitem "Limpiar"}', 'press {button "OK"}')),
+            'done "Hecho"',
+        ],
+        "background",
+        None,
+        lambda s, files, wpf=_name.endswith("wpf"): {k: v for k, v in s.items() if k != "kind"}
+        == dict(**({} if wpf else {"menu": "exportar", "limpiar": "OK"}), fecha="2026-03-15", cantidad="12", prioridad="urgente", ciudad="Lugo", notas="Llamar antes", carpeta="Marzo", aviso="Yes"),
+    )
+
 state: dict = {}
 turns: list[str] = []
 waited = 0
@@ -256,7 +280,7 @@ def fill(turn: str, screen: str) -> str | None:
         missing |= not found
         return "" if m[1] or m[2].startswith("text") or not found else found[-1]
 
-    line = re.sub(r"\{(\??)((?:button|field|text|checkbox|combobox|row) [^}]+)\}", number, turn)
+    line = re.sub(r"\{(\??)((?:button|field|text|checkbox|combobox|row|menuitem|radio|tab) [^}]+)\}", number, turn)
     return None if missing else line
 
 
@@ -428,12 +452,15 @@ def one(name: str) -> tuple[bool, str]:
             if state:
                 break
         time.sleep(2)
-        if name.startswith("escritorio"):
+        if name.startswith(("escritorio", "controles")):
+            own = "Clientes" if name.startswith("escritorio") else "Controles"
             csc = Path(os.environ["WINDIR"], "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
-            made = subprocess.run([csc, "/nologo", "/target:winexe", "/codepage:65001", f"/out:{box / 'Clientes.exe'}", HERE / "clientes.cs"], capture_output=True, text=True)
+            wpf = [f"/r:{csc.parent / 'WPF' / d}.dll" for d in ("PresentationCore", "PresentationFramework", "WindowsBase")] + [f"/r:{csc.parent / 'System.Xaml.dll'}"]
+            line = [csc, "/nologo", "/target:winexe", "/codepage:65001", *(wpf if own == "Controles" else []), f"/out:{box / own}.exe", HERE / f"{own.lower()}.cs"]
+            made = subprocess.run(line, capture_output=True, text=True)
             if made.returncode:
                 return False, made.stdout
-            running.append(subprocess.Popen([box / "Clientes.exe", name] + ["demo"] * name.endswith("mirando")))
+            running.append(subprocess.Popen([box / f"{own}.exe", name] + ["demo"] * name.endswith(("mirando", "wpf"))))
             time.sleep(2)
         if not guide:  # another app, in front of the browser
             window = "import tkinter as t; w = t.Tk(); w.title('Notas'); w.geometry('700x500+200+150'); w.mainloop()"

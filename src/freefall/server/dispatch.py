@@ -525,6 +525,12 @@ DRIVE_RECOVERY_HINTS = {
     "bad_command: this drag follows the real mouse": "Background cannot make this drag, and nothing was moved. Do the "
     "same with the app's own menu (right click the item), a button, a field or the keyboard. If there is no other "
     "way, end with say telling the user, in their language, that this step needs Drive mode.",
+    "bad_command: write the date": "write the date as year-month-day: type #N \"2026-03-15\".",
+    "bad_command: this box does not show a whole date": "click the part of the date to change, then type it.",
+    "bad_command: the box did not take that date": "it may be outside the dates this box allows. Look at what it shows now.",
+    "bad_command: this menu opens only": "Background cannot open this menu. Look for a button, tab or toolbar that does "
+    "the same, or try its shortcut with press. If there is no other way, end with say telling the user, in their "
+    "language, that this step needs Drive mode.",
     "bad_command: release Shift": "the user was holding a key. Nothing was typed: write the line again.",
     "off_target_window: another window came to the front while typing": "part of the text may be written. Look at "
     "what is on the screen now, deal with the new window, and type only what is missing.",
