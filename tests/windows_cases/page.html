@@ -5,7 +5,7 @@
 // goes to the test: what the page holds decides, not what the agent says.
 const kind = new URLSearchParams(location.search).get("c"), q = new URLSearchParams(location.search).get("q");
 const s = { kind, search: location.search, clicks: 0 }, m = document.getElementById("m");
-const tell = () => fetch("/state", { method: "POST", body: JSON.stringify(s) });
+const tell = () => (s.at = performance.timeOrigin + performance.now()) && fetch("/state", { method: "POST", body: JSON.stringify(s) });
 document.addEventListener("click", (e) => { if (e.isTrusted || e.target.closest("button")) { s.clicks++; tell(); } }, true);
 const by = (id) => document.getElementById(id), val = (id) => by(id).value;
 const show = (html, acts = {}) => { m.innerHTML = html; for (const [id, f] of Object.entries(acts)) by(id).onclick = () => { f(); tell(); }; };

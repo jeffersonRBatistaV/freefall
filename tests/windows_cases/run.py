@@ -154,6 +154,35 @@ CASES = {
         lambda s, files: s["rows"] == [[n, n.split()[0].lower() + "@x.com", p, "sí"] for n, p in
                                        [("Ana Ruiz", "Oro"), ("Luis Gil", "Plata"), ("Eva Sol", "Oro")]],
     ),
+    "escritorio": (  # not a web page: a Windows program that was already open
+        "en Clientes da de alta a Ana Ruiz, Luis Gil, Eva Sol y Teo Paz con su plan",
+        [
+            'open "Clientes"',
+            '{?button "Nuevo cliente"}process "Alta de cliente" "Ana Ruiz" "ana@x.com" "Oro"',
+            'press {button "Nuevo cliente"}',
+            'type {field "Nombre} "Ana Ruiz"\ntype {field "Correo} "ana@x.com"\ntype {combobox "Plan"} "Oro"\npress {checkbox "Recibe avisos"}\npress {button "Guardar"}',
+            '{?button "Nuevo cliente"}process end',
+            'repeat "Alta de cliente" "Luis Gil" "luis@x.com" "Plata"\nrepeat "Alta de cliente" "Eva Sol" "eva@x.com" "Oro"\nrepeat "Alta de cliente" "Teo Paz" "teo@x.com" "Plata"',
+            'done "Los cuatro"',
+        ],
+        "background",
+        None,
+        lambda s, files: s["rows"] == [[n, n.split()[0].lower() + "@x.com", p, "sí"] for n, p in
+                                       [("Ana Ruiz", "Oro"), ("Luis Gil", "Plata"), ("Eva Sol", "Oro"), ("Teo Paz", "Plata")]],
+    ),
+    "escritorio_mirando": (
+        "mira cómo doy de alta un cliente en Clientes y luego da de alta a Luis Gil, luis@x.com, Plata y a Eva Sol, eva@x.com, Oro",
+        [
+            'open "Clientes"',
+            '{?button "Nuevo cliente"}watch "Alta de cliente"',
+            'repeat "Alta de cliente" "Luis Gil" "luis@x.com" "Plata"\nrepeat "Alta de cliente" "Eva Sol" "eva@x.com" "Oro"',
+            'done "Los dos"',
+        ],
+        "background",
+        None,
+        lambda s, files: s["rows"] == [[n, n.split()[0].lower() + "@x.com", p, "sí"] for n, p in
+                                       [("Ana Ruiz", "Oro"), ("Luis Gil", "Plata"), ("Eva Sol", "Oro")]],
+    ),
     "archivos": (
         "ordena mi carpeta Descargas: los PDF en una carpeta y las fotos en otra",
         [
@@ -195,17 +224,17 @@ asked: list[str] = []
 
 def fill(turn: str, screen: str) -> str | None:
     """`{button "Send"}` as its number on this screen; None: not there (yet).
-    One that ends without a quote matches a beginning. `{text "..."}` only
-    waits for it."""
+    One that ends without a quote matches a beginning. `{text "..."}` and
+    `{?button "..."}` only wait for it."""
     missing = False
 
     def number(m):
         nonlocal missing
-        found = re.findall(r"^(#\d+) " + re.escape(m[1]), screen, re.M)
+        found = re.findall(r"^(#\d+) " + re.escape(m[2]), screen, re.M)
         missing |= not found
-        return "" if m[1].startswith("text") or not found else found[-1]
+        return "" if m[1] or m[2].startswith("text") or not found else found[-1]
 
-    line = re.sub(r"\{((?:button|field|text|checkbox|combobox|row) [^}]+)\}", number, turn)
+    line = re.sub(r"\{(\??)((?:button|field|text|checkbox|combobox|row) [^}]+)\}", number, turn)
     return None if missing else line
 
 
@@ -259,9 +288,10 @@ class Site(BaseHTTPRequestHandler):
         global state
         got = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path in ("/press", "/shown"):
-            watched["inbox"].write_text("{} {} {}\n".format(*got) if got else "listo\n", "utf-8")
+            put(watched["inbox"], "{} {} {}\n".format(*got) if got else "listo\n")
             got = {}
-        if got.get("kind") in CASES or got.get("kind") == "inicio":
+        late = got.get("kind") == state.get("kind") and got.get("at", 0) < state.get("at", 0)  # two sent at once
+        if not late and (got.get("kind") in CASES or got.get("kind") == "inicio"):
             state = got
             asked.append(f"t={time.time():.1f}\npage: {json.dumps(got, ensure_ascii=False)}")
         self.send_response(200)
@@ -269,6 +299,21 @@ class Site(BaseHTTPRequestHandler):
 
 
 watched = {"on": False, "inbox": None}  # case "mirando"
+
+
+def put(inbox: Path, text: str) -> None:
+    """A line for the app, whole: it empties the inbox as soon as it sees it."""
+    whole = inbox.with_suffix(".new")
+    whole.write_text(text, "utf-8")
+    for _ in range(100):
+        try:
+            if not inbox.exists():
+                whole.rename(inbox)
+                return
+        except OSError:
+            pass
+        time.sleep(0.05)
+    raise TimeoutError("the app does not read its inbox")
 
 
 def events(path: Path, start: int) -> list[dict]:
@@ -303,6 +348,7 @@ def one(name: str) -> tuple[bool, str]:
     global state, turns, waited
     request, script, mode, sends, right = CASES[name]
     state, turns, waited = {}, list(script), 0
+    watched.update(on=False, inbox=None)
     asked.clear()
     box = Path(tempfile.mkdtemp(prefix="freefall-case-"))
     downloads = box / "carpetas" / "Downloads"
@@ -359,6 +405,13 @@ def one(name: str) -> tuple[bool, str]:
             if state:
                 break
         time.sleep(2)
+        if name.startswith("escritorio"):
+            csc = Path(os.environ["WINDIR"], "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
+            made = subprocess.run([csc, "/nologo", "/target:winexe", "/codepage:65001", f"/out:{box / 'Clientes.exe'}", HERE / "clientes.cs"], capture_output=True, text=True)
+            if made.returncode:
+                return False, made.stdout
+            running.append(subprocess.Popen([box / "Clientes.exe", name] + ["demo"] * name.endswith("mirando")))
+            time.sleep(2)
         if not guide:  # another app, in front of the browser
             window = "import tkinter as t; w = t.Tk(); w.title('Notas'); w.geometry('700x500+200+150'); w.mainloop()"
             running.append(subprocess.Popen([sys.executable, "-c", window]))
@@ -373,7 +426,7 @@ def one(name: str) -> tuple[bool, str]:
         time.sleep(4)
         start, t0 = len(events(log, 0)), time.time()
         watched.update(on=False, inbox=inbox)
-        inbox.write_text(request + "\n", "utf-8")
+        put(inbox, request + "\n")
         how, got = "timeout", []
         while time.time() - t0 < 120:
             time.sleep(0.5)
@@ -395,7 +448,7 @@ def one(name: str) -> tuple[bool, str]:
         if name == "archivos":  # told while it works, with Undo even if stopped
             told = [e["label"] for e in got if e["kind"] == "label"]
             ok = ok and "Files moved" in told and told.count("Sorting files") >= 3
-        if name in ("proceso", "a_mano", "mirando", "mirando_enter"):  # each row looked at, and the bad one told
+        if name in ("proceso", "a_mano", "mirando", "mirando_enter", "escritorio", "escritorio_mirando"):  # each row looked at, and the bad one told
             told = asked[-1]
             ok = ok and "was not checked" not in told and ("NOT CONFIRMED" in told) == (name == "proceso")
         if guide:

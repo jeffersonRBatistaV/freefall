@@ -1910,13 +1910,17 @@ class Session:
         text = reply.get("text") if reply else None
         return text if isinstance(text, str) else ""
 
-    async def user_clicks(self):
+    async def user_clicks(self, first=False):
         """(the elements, [(what the user pressed, the elements then)]) of the
-        target app, while they show how a process is done; None: no answer."""
+        target app, while they show how a process is done; None: no answer. The user is told
+        to begin once the first look is in: a press before it would be lost."""
         key = "ax_" + uuid.uuid4().hex
         reply = await self.request(key, "ax.query", 5.0, query_id=key, clicks=True)
         if not reply or not isinstance(reply.get("frame"), list):
             return None
+
+        if first:
+            await self.label("Watching you")
 
         def table(rows):
             rows = [{**e, "n": n} for n, e in enumerate(rows or [], 1) if isinstance(e, dict)]

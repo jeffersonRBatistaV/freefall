@@ -783,8 +783,6 @@ class SessionBrain(Brain):
             await self.executor.s.label(f"Writing {cmd.args['name'][:60]}")
         if cmd.verb in ("folder", "rename") and not self.refuses(cmd):
             await self.executor.s.label("Sorting files")
-        if cmd.verb == "watch" and not self.refuses(cmd):
-            await self.executor.s.label("Watching you")
         if cmd.verb == "repeat" and not self.refuses(cmd):
             await self.executor.s.label(f"{cmd.args['name'][:40]}: {cmd.args['values'][0][:40]}")
         if cmd.verb in ("point", "file", "folder", "rename", "process", "repeat", "watch") or self.refuses(cmd) or self.opens_made_file(cmd):

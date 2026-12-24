@@ -210,3 +210,15 @@ def test_enter_sends_what_the_user_filled_in():
     s.entered({1: new})
     with pytest.raises(ProcessError, match="mouse"):
         s.finish("Alta", "lista\nAna")
+
+
+def test_a_field_first_seen_full_is_told():
+    new = {"role": "AXButton", "title": "Nuevo"}
+    other = {"role": "field", "title": "Correo", "value": ""}
+    s = Shown()
+    s.pressed(new, {1: new})
+    s.look({1: {**NAME, "value": "Ana"}, 2: other, 4: SAVE})
+    s.look({1: {**NAME, "value": "Ana"}, 2: {**other, "value": "a@x.com"}, 4: SAVE})
+    assert [k[1] for k in s.had] == ["Nombre"]
+    s.look({1: {**NAME, "value": "Ana Ruiz"}, 2: {**other, "value": "a@x.com"}, 4: SAVE})
+    assert not s.had  # it was still being typed

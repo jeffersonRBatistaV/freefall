@@ -25,10 +25,12 @@ use windows::Win32::UI::Accessibility::{
     UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
     UIA_EditControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_ListItemControlTypeId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CB_GETCURSEL, CBN_EDITCHANGE, CBN_EDITUPDATE, CBN_SELCHANGE, CBN_SELENDOK, EN_CHANGE, GetDlgCtrlID, GetParent,
-    SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COMMAND,
+    CB_GETCURSEL, CBN_EDITCHANGE, CBN_EDITUPDATE, CBN_SELCHANGE, CBN_SELENDOK, EN_CHANGE, GA_ROOT, GetAncestor, GetDlgCtrlID, GetForegroundWindow, GetParent,
+    GetWindowThreadProcessId, IsChild, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COMMAND, WM_NULL,
 };
 use windows::core::{Interface, BSTR};
 
@@ -58,6 +60,8 @@ const _: () = {
 /// Bounds of one read, so a huge app cannot stall the session.
 const MAX_NODES: usize = 3000;
 const MAX_DEPTH: usize = 40;
+/// Each cell asks the app: a sheet with thousands must not hold every look.
+const CELLS_WITHIN: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// A press on something a dialog blocks, or that just closed, is for the
 /// planner to correct: as an unknown error it ended the whole task.
@@ -103,6 +107,8 @@ pub struct WinAx {
     last: Vec<UiaElement>,
     /// While a window is read: the process that made it for the app, and the app.
     helper: Option<(u32, u32)>,
+    /// Time this read spent on what the cells of tables say.
+    cells: std::time::Duration,
 }
 
 /// How long one read or action waits for an app that does not answer.
@@ -147,6 +153,7 @@ impl WinAx {
                 store: Vec::new(),
                 last: Vec::new(),
                 helper: None,
+                cells: std::time::Duration::ZERO,
             })
         }
     }
@@ -190,6 +197,19 @@ impl WinAx {
                 && let Ok(v) = p.CurrentValue()
             {
                 out.value = Some(uia::clip_value(&v.to_string()));
+            }
+            if uia::reads_cell(control_type, is_password, under_password)
+                && self.cells < CELLS_WITHIN
+                && r.right > r.left
+            {
+                let t = std::time::Instant::now();
+                if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    && let Ok(v) = p.CurrentValue()
+                    && !v.is_empty()
+                {
+                    out.value = Some(uia::clip_value(&v.to_string()));
+                }
+                self.cells += t.elapsed();
             }
             if control_type == uia::control::SLIDER
                 && !is_password
@@ -252,6 +272,38 @@ impl WinAx {
     }
 }
 
+/// A classic control is a window of its own: its program is told directly that
+/// it has the focus, which brings nothing to the front. Through UI Automation
+/// each field took four seconds.
+fn focus_native(live: &IUIAutomationElement) -> bool {
+    // SAFETY: plain calls on a window of the target and its thread; the
+    // attachment is undone before returning.
+    unsafe {
+        let Ok(h) = live.CurrentNativeWindowHandle() else { return false };
+        if h.0.is_null() || GetAncestor(h, GA_ROOT) == h || !IsWindowVisible(h).as_bool() || !IsWindowEnabled(h).as_bool() {
+            return false;
+        }
+        let (ours, theirs) = (GetCurrentThreadId(), GetWindowThreadProcessId(h, None));
+        let front = GetForegroundWindow();
+        // The user is in another window of that program: it would take their keys.
+        if theirs == 0 || (GetWindowThreadProcessId(front, None) == theirs && GetAncestor(h, GA_ROOT) != front) {
+            return false;
+        }
+        // One that does not answer would hold this thread too.
+        if SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 500, None).0 == 0 {
+            return false;
+        }
+        if !AttachThreadInput(ours, theirs, true).as_bool() {
+            return false;
+        }
+        let _ = SetFocus(Some(h));
+        let now = GetFocus();
+        let _ = AttachThreadInput(ours, theirs, false);
+        // A combo box hands it to the field inside it.
+        now == h || IsChild(h, now).as_bool()
+    }
+}
+
 /// Keyboard focus inside its window. SetFocus also asks for the window to come
 /// to the front, and waits two seconds when it may not: in Background the
 /// older interface's "take focus" is tried first, which moves only the focus.
@@ -259,6 +311,9 @@ fn focus(live: &IUIAutomationElement, background: bool) -> windows::core::Result
     const TAKE_FOCUS: i32 = 1; // SELFLAG_TAKEFOCUS
     // SAFETY: pattern calls on a live element of the bound target.
     unsafe {
+        if background && focus_native(live) {
+            return Ok(());
+        }
         if background
             && let Ok(p) = live.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
         {
@@ -524,6 +579,7 @@ impl Accessibility for WinAx {
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.store.clear();
         self.last.clear();
+        self.cells = std::time::Duration::ZERO;
         if probe::start_time(target.pid) != Some(target.start_time) {
             return Err("uia: the target app exited".into());
         }

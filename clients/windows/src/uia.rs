@@ -54,7 +54,7 @@ pub fn role(control_type: i32) -> &'static str {
 
 /// UIA_*PropertyId values the backend's one cache request holds. The value
 /// (ValuePattern.Value) is deliberately not cached: it is read afterwards for
-/// text fields only, and never for a password field or anything under it.
+/// text fields and table cells only, and never for a password field or anything under it.
 pub mod property {
     pub const BOUNDING_RECTANGLE: i32 = 30001;
     pub const PROCESS_ID: i32 = 30002;
@@ -131,6 +131,13 @@ pub const MAX_VALUE_CHARS: usize = 200;
 /// boxes and sliders only, never a password field, never anything under one.
 pub fn reads_value(control_type: i32, is_password: bool, under_password: bool) -> bool {
     !is_password && !under_password && matches!(control_type, control::EDIT | control::COMBO_BOX | control::SPINNER | control::SLIDER)
+}
+
+/// A cell of a table that names its place ("Plan Row 0") and not what it says:
+/// a grid of a Windows program. Read while there is time for it, never under a
+/// password field.
+pub fn reads_cell(control_type: i32, is_password: bool, under_password: bool) -> bool {
+    !is_password && !under_password && control_type == control::DATA_ITEM
 }
 
 /// The number a text gives a slider: "70", "70%", "12,5".
@@ -752,6 +759,8 @@ mod tests {
         assert!(!reads_value(control::EDIT, false, true), "under a password field");
         assert!(!reads_value(control::BUTTON, false, false));
         assert!(!reads_value(control::DOCUMENT, false, false), "documents can be huge");
+        assert!(reads_cell(control::DATA_ITEM, false, false));
+        assert!(!reads_cell(control::DATA_ITEM, false, true) && !reads_cell(control::DATA_ITEM, true, false));
         assert_eq!(clip_value(&"x".repeat(500)).len(), MAX_VALUE_CHARS);
         assert!(
             !property::CACHED.contains(&30045) && !property::DIALOG.contains(&30045),

@@ -1215,7 +1215,18 @@ impl<T: Transport> Client<T> {
         let Some(launcher) = self.b.launcher.as_mut() else {
             return Err("bad_command: this client cannot open apps or folders yet".into());
         };
-        let opened = launcher.open(name, forward)?;
+        let opened = match launcher.open(name, forward) {
+            // Not in the Start menu, but it is the program in use.
+            Err(e) if e.starts_with("open_not_found") => match &self.cfg.scope {
+                CaptureScope::Private { name: target, binding, .. }
+                    if app(name) == app(target) && launcher.windows().iter().any(|w| w.2 == *binding) =>
+                {
+                    return Ok(json!({ "via": "launch", "open": "app", "opened_app": target }));
+                }
+                _ => return Err(e),
+            },
+            opened => opened?,
+        };
         let mut observed = json!({ "via": "launch", "open": opened.kind });
         if let Some(app) = opened.app {
             observed["opened_app"] = json!(app);

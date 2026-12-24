@@ -364,6 +364,7 @@ class Shown:
         self.form: dict[tuple, str] = {}  # what was filled in when Enter was pressed
         self.kept = (0, "")  # at and before, should that Enter not have sent it
         self.unsure = ""
+        self.had: dict[tuple, str] = {}  # fields that held something when first seen
 
     def look(self, elements: dict) -> None:
         now = {}
@@ -377,6 +378,8 @@ class Shown:
             now.setdefault((el["role"], name), (el, value))
         for key, (el, value) in now.items():
             old = self.values.get(key)
+            if old is None and value and self.steps and role(el) in _TEXT:
+                self.had[key] = value
             if old is not None and value != old and (value or kind_of(key) in TICKS):
                 if old and self.form.get(key) == old:
                     self._not_sent()  # still filling it in: a new line, or a choice of a list
@@ -385,6 +388,7 @@ class Shown:
         self.values = {k: v for k, (_, v) in now.items()}
 
     def _changed(self, el: dict, old: str, value: str, elements: dict) -> None:
+        self.had.pop((el["role"], element_name(el)), None)
         tick = role(el) in TICKS
         i = next((i for i, s in enumerate(self.steps) if i >= self.at and s.get("role") == el["role"] and s["do"] != "focus" and s["label"] == element_name(el)), None)
         if tick:

@@ -2197,19 +2197,21 @@ class Brain:
             return
         await self._settle()
         seen, steers, until = process.Shown(), self._steers, self.clock.now() + WATCH_S
-        missed = 0
+        missed, first, close = 0, True, 0.0
         while self._steers == steers and not self._stopping() and self.clock.now() < until and missed < 20:
-            got = await self.watcher()
+            got = await self.watcher(first)
             if got is None:
                 missed += 1
             else:
-                missed = 0
+                missed, first = 0, False
                 elements, clicks = got
+                if clicks:
+                    close = self.clock.now() + 3.0  # a form opens: its fields must be seen before they are filled in
                 for el, then in clicks:
                     seen.entered(then) if el is None else seen.pressed(el, then)
                 seen.look(elements)
                 seen.text = await self.window_text()
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.05 if self.clock.now() < close else 0.3)
         try:
             made, values = seen.finish(name, await self._text_after(seen.before))
         except process.ProcessError as exc:
@@ -2221,7 +2223,9 @@ class Brain:
         self._end_line(
             cmd, timing, shown, f"ok: learned, {len(made.steps)} steps",
             f"The user showed the process {quote(name)} and that row is done. For another row: {made.line()}. If they gave more rows, "
-            "do them now; if not, write done and tell them its name and the data it needs for each row.",
+            "do them now; if not, write done and tell them its name and the data it needs for each row."
+            + (f" These fields already held something when the form was first seen, so they are left as they come: {', '.join(quote(k[1]) for k in seen.had)}. "
+               "Tell the user, and that they can show it again if they typed them." if seen.had else ""),
         )
 
     async def _text_after(self, before: str) -> str:
