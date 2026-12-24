@@ -193,6 +193,14 @@ def test_everything_else_still_stops_the_task(monkeypatch, mode, error):
     assert len(seen) == 1
 
 
+def test_background_does_not_forbid_the_one_shortcut_that_works():
+    """The prompt said to replace a field's text with ctrl+a and, further
+    down, never to write ctrl+a."""
+    from freefall.brain.prompt import WINDOWS_BACKGROUND_HINT as hint
+
+    assert "Only ctrl+a works" in hint and "ctrl+a" not in hint.split("Only ctrl+a")[0]
+
+
 def test_recoverable_table_and_prompts():
     assert recoverable("no_target_app", "background") == RECOVERY_HINTS["no_target_app"]
     assert recoverable("off_target_app", "background") and recoverable("open_not_found", "dry-run")

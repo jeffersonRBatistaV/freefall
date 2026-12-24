@@ -836,7 +836,7 @@ impl Accessibility for WinAx {
         } else {
             None
         };
-        let number = matches!(action, AxAction::Insert(_)) && uia::in_number_box(&self.last, e.handle);
+        let number = matches!(action, AxAction::Insert(_)) && uia::holds_one_value(&self.last, e.handle);
         let current = if number { Some(String::new()) } else { current };
         let mut act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
         // Windows Forms gives the options of a list box a press that is a

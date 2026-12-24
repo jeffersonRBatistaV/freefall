@@ -248,6 +248,7 @@ for _name in ("controles", "controles_wpf"):
             *(() if _name.endswith("wpf") else ('press {menuitem "Exportar"}',)),  # WPF opens no menu behind another window
             'type {field "Fecha} "2026-03-15"',
             'type {field "Cantidad} "12"\npress {radio "Urgente"}\npress {row "Lugo"}\ntype {field "Notas} "Llamar antes"',
+            'press ctrl+a\ntype {field "Notas} "Llamar antes"',  # in place of the same words, not after them
             'press {tab "Avanzado"}',
             'press {row "Facturas"}',
             'press {row "Marzo"}',
@@ -262,6 +263,23 @@ for _name in ("controles", "controles_wpf"):
         == dict(**({} if wpf else {"menu": "exportar", "limpiar": "OK"}), fecha="2026-03-15", cantidad="12", prioridad="urgente", ciudad="Lugo", notas="Llamar antes", carpeta="Marzo", aviso="Yes"),
     )
 
+CASES["dialogos"] = (
+    "en Controles guarda el informe como ventas en csv y abre ese archivo",
+    [
+        'open "Controles"',
+        'press {button "Guardar informe"}',
+        'type {combobox "Save as type} "Datos"',
+        'type {field "File name:\" = \"informe} "ventas"',
+        'press {button "Save"}',
+        'press {button "Abrir datos"}',
+        'type {combobox "File name} "ventas.csv"',
+        'press {button "Open"}',
+        'done "Hecho"',
+    ],
+    "background",
+    None,
+    lambda s, files: {k: v for k, v in s.items() if k != "kind"} == dict(guardado="ventas.csv", abierto="ventas.csv"),
+)
 CASES["tabla"] = (
     "en Controles pon 25 al precio de la silla, abre el pedido 2, archiva el pedido 3 y elige la provincia 45",
     [
@@ -477,7 +495,7 @@ def one(name: str) -> tuple[bool, str]:
             if state:
                 break
         time.sleep(2)
-        if name.startswith(("escritorio", "controles", "tabla")):
+        if name.startswith(("escritorio", "controles", "tabla", "dialogos")):
             own = "Clientes" if name.startswith("escritorio") else "Controles"
             csc = Path(os.environ["WINDIR"], "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
             wpf = [f"/r:{csc.parent / 'WPF' / d}.dll" for d in ("PresentationCore", "PresentationFramework", "WindowsBase")] + [f"/r:{csc.parent / 'System.Xaml.dll'}"]

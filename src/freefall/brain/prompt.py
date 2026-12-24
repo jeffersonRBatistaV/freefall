@@ -187,7 +187,8 @@ WEB_BAR = (
 # The prompt's shortcuts were refused one by one in this mode, a model call each.
 WINDOWS_BACKGROUND_HINT = (
     "Mode: background on Windows. The user keeps their pointer and keyboard. Shortcuts with ctrl, alt or win are "
-    "always refused here, whatever is said above: never write ctrl+l, ctrl+t, ctrl+a or ctrl+f. For a web page write "
+    "refused here, whatever is said above: never write ctrl+l, ctrl+t or ctrl+f. Only ctrl+a works, to replace what a "
+    "field holds: press ctrl+a, then type #N \"text\" on the next line. For a web page write "
     'open "https://...": it opens in a new tab of this browser. To fill a field use its number, type #N "text"; '
     "plain keys (return, tab, escape, arrows) work after a click in the app."
 )
@@ -235,7 +236,7 @@ point "Click the red flag"   (click, double click or right click on what you nam
 ELEMENT_PROMPT = """
 Element commands (this turn lists the app's accessibility elements as #N):
 press #N                  (press a button, link, checkbox, tab or menu item; on a text field it focuses it)
-type #N "text"            (focus field #N and type into it; the text is added after what the field already holds, so to replace a value write press ctrl+a, cmd+a on a Mac, on the line before)
+type #N "text"            (focus field #N and type into it; the text is added after what the field already holds, so to replace a value write press ctrl+a, cmd+a on a Mac, on the line before; a cell, a number box and a drop-down take the new value alone, a date box takes 2026-03-15)
 focus #N                  (focus element #N)
 - Prefer these over coordinates whenever the element you need is in the list: they are faster and do not miss.
 - Elements marked (in open menu), (in open popover), (in open sheet) or (in open dialog) are on top and listed first. When one matches, use it: a control with the same name behind it may be covered.

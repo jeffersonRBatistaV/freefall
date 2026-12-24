@@ -21,7 +21,7 @@ static class Controles {
 
     [STAThread] static void Main(string[] a) {
         kind = a[0]; SetProcessDPIAware();
-        if (kind == "tabla") Tabla(); else if (a.Length > 1) Wpf(); else Forms();
+        if (kind == "dialogos") Dialogos(); else if (kind == "tabla") Tabla(); else if (a.Length > 1) Wpf(); else Forms();
     }
 
     static void Forms() {
@@ -58,6 +58,22 @@ static class Controles {
         WF.Application.Run(f);
     }
 
+    // The "Save as" and "Open" windows of Windows, in a folder of the test.
+    static void Dialogos() {
+        WF.Application.EnableVisualStyles();
+        var box = AppDomain.CurrentDomain.BaseDirectory;
+        var f = new WF.Form { Text = "Controles", ClientSize = new System.Drawing.Size(720, 520), StartPosition = WF.FormStartPosition.Manual, Location = new System.Drawing.Point(120, 90) };
+        var guardar = new WF.Button { Text = "Guardar informe", Left = 20, Top = 20, Width = 160, Height = 32 };
+        guardar.Click += (s, e) => { using (var d = new WF.SaveFileDialog { InitialDirectory = box, RestoreDirectory = true, Filter = "Texto|*.txt|Datos|*.csv", FileName = "informe" })
+            if (d.ShowDialog(f) == WF.DialogResult.OK) { System.IO.File.WriteAllText(d.FileName, "ok"); Tell("guardado", System.IO.Path.GetFileName(d.FileName)); } };
+        var abrir = new WF.Button { Text = "Abrir datos", Left = 200, Top = 20, Width = 160, Height = 32 };
+        abrir.Click += (s, e) => { using (var d = new WF.OpenFileDialog { InitialDirectory = box, RestoreDirectory = true })
+            if (d.ShowDialog(f) == WF.DialogResult.OK) Tell("abierto", System.IO.Path.GetFileName(d.FileName)); };
+        f.Controls.Add(guardar); f.Controls.Add(abrir);
+        f.Shown += (s, e) => Tell();
+        WF.Application.Run(f);
+    }
+
     // A table to edit, rows that open with a double click, a right click menu
     // and an option far down a list.
     static void Tabla() {
@@ -73,6 +89,7 @@ static class Controles {
         filas.ItemActivate += (s, e) => Tell("abierto", filas.SelectedItems[0].Text);
         var menu = new WF.ContextMenuStrip(); menu.Items.Add("Archivar").Click += (s, e) => Tell("archivado", filas.SelectedItems[0].Text);
         filas.ContextMenuStrip = menu;
+        filas.DoubleClick += (s, e) => Tell("doble", filas.SelectedItems[0].Text);
         var larga = new WF.ListBox { Left = 340, Top = 230, Width = 200, Height = 120, AccessibleName = "Provincia" };
         for (var i = 1; i <= 60; i++) larga.Items.Add("Provincia " + i);
         larga.SelectedIndexChanged += (s, e) => Tell("provincia", larga.Text);

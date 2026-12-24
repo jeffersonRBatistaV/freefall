@@ -326,12 +326,13 @@ pub fn forms_strip(roots: &[UiaElement], handle: usize) -> Option<isize> {
 }
 
 /// Is this the text of a number box, one with up and down arrows? It holds one
-/// number: "12" typed into the one that says 5 is 12, not 512.
-pub fn in_number_box(roots: &[UiaElement], handle: usize) -> bool {
+/// number: "12" typed into the one that says 5 is 12, not 512. The text of a
+/// drop-down is the same: "ventas" for "informe" was saved as "informeventas".
+pub fn holds_one_value(roots: &[UiaElement], handle: usize) -> bool {
     roots.iter().any(|r| {
         let mine = r.children.iter().any(|c| c.handle == handle);
-        (mine && (r.control_type == control::SPINNER || r.children.iter().any(|c| c.control_type == control::SPINNER && c.handle != handle)))
-            || in_number_box(&r.children, handle)
+        (mine && (matches!(r.control_type, control::SPINNER | control::COMBO_BOX) || r.children.iter().any(|c| c.control_type == control::SPINNER && c.handle != handle)))
+            || holds_one_value(&r.children, handle)
     })
 }
 
@@ -866,9 +867,10 @@ mod tests {
     fn a_number_box_takes_one_number() {
         let item = |handle, control_type| UiaElement { handle, control_type, ..Default::default() };
         let of = |kind, children| [UiaElement { handle: 1, control_type: kind, children, ..Default::default() }];
-        assert!(in_number_box(&of(control::SPINNER, vec![item(2, control::EDIT)]), 2));
-        assert!(in_number_box(&of(control::COMBO_BOX, vec![item(3, control::SPINNER), item(2, control::EDIT)]), 2));
-        assert!(!in_number_box(&of(control::WINDOW, vec![item(2, control::EDIT)]), 2));
+        assert!(holds_one_value(&of(control::SPINNER, vec![item(2, control::EDIT)]), 2));
+        assert!(holds_one_value(&of(control::WINDOW, vec![item(3, control::SPINNER), item(2, control::EDIT)]), 2));
+        assert!(holds_one_value(&of(control::COMBO_BOX, vec![item(2, control::EDIT)]), 2));
+        assert!(!holds_one_value(&of(control::WINDOW, vec![item(2, control::EDIT)]), 2));
     }
 
     #[test]
