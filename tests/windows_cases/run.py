@@ -262,6 +262,24 @@ for _name in ("controles", "controles_wpf"):
         == dict(**({} if wpf else {"menu": "exportar", "limpiar": "OK"}), fecha="2026-03-15", cantidad="12", prioridad="urgente", ciudad="Lugo", notas="Llamar antes", carpeta="Marzo", aviso="Yes"),
     )
 
+CASES["tabla"] = (
+    "en Controles pon 25 al precio de la silla, abre el pedido 2, archiva el pedido 3 y elige la provincia 45",
+    [
+        'open "Controles"',
+        'type {cell "Precio Row 1} "25"',
+        "double {@row \"Pedido 2}",
+        "double {@cell \"Producto Row 2}",
+        "click {@row \"Pedido 3} right",
+        'press {menuitem "Archivar"}',
+        'scroll {@row "Provincia 3} 0 740',
+        'press {row "Provincia 45"}',
+        'done "Hecho"',
+    ],
+    "background",
+    None,
+    lambda s, files: {k: v for k, v in s.items() if k != "kind"} == dict(precio="Silla=25", abierto="Pedido 2", ficha="Cama", archivado="Pedido 3", provincia="Provincia 45"),
+)
+
 state: dict = {}
 turns: list[str] = []
 waited = 0
@@ -271,7 +289,7 @@ asked: list[str] = []
 def fill(turn: str, screen: str) -> str | None:
     """`{button "Send"}` as its number on this screen; None: not there (yet).
     One that ends without a quote matches a beginning. `{text "..."}` and
-    `{?button "..."}` only wait for it."""
+    `{?button "..."}` only wait for it; `{@row "..."}` is where it is."""
     missing = False
 
     def number(m):
@@ -280,7 +298,14 @@ def fill(turn: str, screen: str) -> str | None:
         missing |= not found
         return "" if m[1] or m[2].startswith("text") or not found else found[-1]
 
-    line = re.sub(r"\{(\??)((?:button|field|text|checkbox|combobox|row|menuitem|radio|tab) [^}]+)\}", number, turn)
+    def place(m):
+        nonlocal missing
+        found = re.findall(r"^#\d+ " + re.escape(m[1]) + r".* @(\d+),(\d+)", screen, re.M)
+        missing |= not found
+        return " ".join(found[-1]) if found else ""
+
+    line = re.sub(r"\{@([^}]+)\}", place, turn)
+    line = re.sub(r"\{(\??)((?:button|field|text|checkbox|combobox|row|menuitem|radio|tab|cell) [^}]+)\}", number, line)
     return None if missing else line
 
 
@@ -452,7 +477,7 @@ def one(name: str) -> tuple[bool, str]:
             if state:
                 break
         time.sleep(2)
-        if name.startswith(("escritorio", "controles")):
+        if name.startswith(("escritorio", "controles", "tabla")):
             own = "Clientes" if name.startswith("escritorio") else "Controles"
             csc = Path(os.environ["WINDIR"], "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
             wpf = [f"/r:{csc.parent / 'WPF' / d}.dll" for d in ("PresentationCore", "PresentationFramework", "WindowsBase")] + [f"/r:{csc.parent / 'System.Xaml.dll'}"]

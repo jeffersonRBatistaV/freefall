@@ -32,7 +32,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetWindowLongW, WS_CAPTION, WS_EX_NOACTIVATE,
     CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GA_ROOT, GUITHREADINFO, GetAncestor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    CS_DBLCLKS, GCL_STYLE, GetClassLongW, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
 
 use super::{monitor, probe};
@@ -380,6 +380,9 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 // Posted to an app that Windows stretches (an old program on a
                 // display at 125%), the point is translated by Windows.
                 let at = background::point_lparam(client.x, client.y);
+                // SAFETY: a plain query on a window of the target.
+                let doubles = || unsafe { GetClassLongW(h, GCL_STYLE) } & CS_DBLCLKS.0 != 0;
+                let msg = background::plain_press(msg).filter(|_| !doubles()).unwrap_or(msg);
                 if msg == background::WM_MOUSEMOVE && wparam != 0 && button.is_none() {
                     button = Some(ButtonDown::on(h).ok_or("bad_command: this drag follows the real mouse, which Background does not use")?);
                 }

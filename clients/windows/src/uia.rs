@@ -457,6 +457,8 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         // A list with a value ("Save as type", "File name:") takes another, not
         // more of it: "Untitled 2" became "Untitled 2C:\report.pptx".
         AxAction::Insert(text) if p.value && e.control_type == control::COMBO_BOX => UiaAct::SetValue(text.clone()),
+        // A cell takes a new value, as in a spreadsheet: 25 typed over 20 was 2025.
+        AxAction::Insert(text) if p.value && e.control_type == control::DATA_ITEM => UiaAct::SetValue(text.clone()),
         AxAction::Insert(text) if p.value => {
             let current = current.ok_or("bad_command: could not read the current field value")?;
             UiaAct::SetValue(format!("{current}{text}"))
@@ -477,6 +479,8 @@ mod tests {
         e.patterns.value = true;
         let act = |e: &UiaElement| plan_act(e, &AxAction::Insert("b".into()), Some("a"), true).unwrap();
         assert_eq!(act(&e), UiaAct::SetValue("b".into()));
+        e.control_type = control::DATA_ITEM;
+        assert_eq!(act(&e), UiaAct::SetValue("b".into()), "a cell too");
         e.control_type = control::EDIT;
         assert_eq!(act(&e), UiaAct::SetValue("ab".into()), "a field gets more of it");
     }

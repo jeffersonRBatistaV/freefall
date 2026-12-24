@@ -21,7 +21,7 @@ static class Controles {
 
     [STAThread] static void Main(string[] a) {
         kind = a[0]; SetProcessDPIAware();
-        if (a.Length > 1) Wpf(); else Forms();
+        if (kind == "tabla") Tabla(); else if (a.Length > 1) Wpf(); else Forms();
     }
 
     static void Forms() {
@@ -54,6 +54,29 @@ static class Controles {
         borrar.Click += (s, e) => Tell("aviso", WF.MessageBox.Show(f, "¿Vaciar el filtro?", "Controles", WF.MessageBoxButtons.YesNo).ToString());
         dos.Controls.Add(arbol); dos.Controls.Add(borrar);
         f.Controls.Add(tabs); f.Controls.Add(bar); f.MainMenuStrip = bar;
+        f.Shown += (s, e) => Tell();
+        WF.Application.Run(f);
+    }
+
+    // A table to edit, rows that open with a double click, a right click menu
+    // and an option far down a list.
+    static void Tabla() {
+        WF.Application.EnableVisualStyles();
+        var f = new WF.Form { Text = "Controles", ClientSize = new System.Drawing.Size(720, 520), StartPosition = WF.FormStartPosition.Manual, Location = new System.Drawing.Point(120, 90) };
+        var t = new WF.DataGridView { Left = 10, Top = 10, Width = 460, Height = 200, AccessibleName = "Productos", AllowUserToAddRows = false };
+        t.Columns.Add("p", "Producto"); t.Columns.Add("c", "Precio");
+        t.Rows.Add("Mesa", "10"); t.Rows.Add("Silla", "20"); t.Rows.Add("Cama", "30");
+        t.CellValueChanged += (s, e) => { if (e.RowIndex >= 0) Tell("precio", t.Rows[e.RowIndex].Cells[0].Value + "=" + t.Rows[e.RowIndex].Cells[e.ColumnIndex].Value); };
+        t.CellDoubleClick += (s, e) => Tell("ficha", (string)t.Rows[e.RowIndex].Cells[0].Value);
+        var filas = new WF.ListView { Left = 10, Top = 230, Width = 300, Height = 120, View = WF.View.Details, FullRowSelect = true, AccessibleName = "Pedidos" };
+        filas.Columns.Add("Pedido", 200); foreach (var x in new[] { "Pedido 1", "Pedido 2", "Pedido 3" }) filas.Items.Add(x);
+        filas.ItemActivate += (s, e) => Tell("abierto", filas.SelectedItems[0].Text);
+        var menu = new WF.ContextMenuStrip(); menu.Items.Add("Archivar").Click += (s, e) => Tell("archivado", filas.SelectedItems[0].Text);
+        filas.ContextMenuStrip = menu;
+        var larga = new WF.ListBox { Left = 340, Top = 230, Width = 200, Height = 120, AccessibleName = "Provincia" };
+        for (var i = 1; i <= 60; i++) larga.Items.Add("Provincia " + i);
+        larga.SelectedIndexChanged += (s, e) => Tell("provincia", larga.Text);
+        f.Controls.AddRange(new WF.Control[] { t, filas, larga });
         f.Shown += (s, e) => Tell();
         WF.Application.Run(f);
     }

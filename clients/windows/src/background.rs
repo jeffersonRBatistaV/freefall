@@ -20,6 +20,7 @@ pub const WM_CHAR: u32 = 0x0102;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_RBUTTONDOWN: u32 = 0x0204;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_MBUTTONDOWN: u32 = 0x0207;
@@ -65,6 +66,13 @@ const MODIFIER_NAMES: [&str; 12] = [
     "fn",
 ];
 
+/// The press this one stands for in a window that asks for no double clicks.
+/// Windows turns the second press of the real mouse into another message; of
+/// posted ones it does not, and a double click opened nothing.
+pub fn plain_press(msg: u32) -> Option<u32> {
+    matches!(msg, 0x0203 | 0x0206 | 0x0209).then(|| msg - 2)
+}
+
 /// Where a wheel of `delta` takes a scroll bar: its position now and the part
 /// in view, in percent, with the view's size in pixels (a notch is 120 of
 /// them). None when it is at that end already.
@@ -85,6 +93,8 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
     let mut out = Vec::new();
     let mut at: Option<(f64, f64)> = None;
     let mut buttons = 0usize;
+    // The press that a second one at the same place makes a double click.
+    let mut pressed: Option<(u32, f64, f64)> = None;
     for e in events {
         match e {
             PlannedEvent::MouseMove { x, y } => {
@@ -105,7 +115,12 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
                         out.push(Msg::Mouse { msg: WM_MOUSEMOVE, x, y, wparam: 0 });
                     }
                     buttons |= mk;
-                    down
+                    if pressed.take() == Some((down, x, y)) {
+                        down + 2
+                    } else {
+                        pressed = Some((down, x, y));
+                        down
+                    }
                 } else {
                     buttons &= !mk;
                     up
@@ -226,6 +241,28 @@ mod tests {
             messages(&[PlannedEvent::MouseDown { button: Button::Left }]).is_err(),
             "no point"
         );
+    }
+
+    #[test]
+    fn the_second_press_of_a_double_click_says_so() {
+        let press = [PlannedEvent::MouseDown { button: Button::Left }, PlannedEvent::MouseUp { button: Button::Left }];
+        let mut ev = vec![PlannedEvent::MouseMove { x: 5.0, y: 5.0 }];
+        for _ in 0..3 {
+            ev.extend(press.clone());
+        }
+        ev.push(PlannedEvent::MouseMove { x: 90.0, y: 5.0 });
+        ev.extend(press);
+        let downs: Vec<u32> = messages(&ev)
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                Msg::Mouse { msg, .. } if ![WM_MOUSEMOVE, WM_LBUTTONUP].contains(msg) => Some(*msg),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(downs, [WM_LBUTTONDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONDOWN]);
+        assert_eq!(plain_press(WM_LBUTTONDBLCLK), Some(WM_LBUTTONDOWN));
+        assert_eq!(plain_press(WM_LBUTTONUP), None);
     }
 
     #[test]
