@@ -528,6 +528,10 @@ DRIVE_RECOVERY_HINTS = {
     "bad_command: write the date": "write the date as year-month-day: type #N \"2026-03-15\".",
     "bad_command: this box does not show a whole date": "click the part of the date to change, then type it.",
     "bad_command: the box did not take that date": "it may be outside the dates this box allows. Look at what it shows now.",
+    "bad_command: this program takes no clicks by position": "nothing was clicked. Act on its elements by number: "
+    "press #N, type #N \"text\". What has no number, a double click or a right click cannot be done here: look for a "
+    "button that does the same. If there is none, end with say telling the user, in their language, that this step "
+    "needs Drive mode.",
     "bad_command: this menu opens only": "Background cannot open this menu. Look for a button, tab or toolbar that does "
     "the same, or try its shortcut with press. If there is no other way, end with say telling the user, in their "
     "language, that this step needs Drive mode.",

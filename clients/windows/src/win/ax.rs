@@ -170,6 +170,8 @@ impl WinAx {
         // SAFETY: cached reads on an element from this thread's UIA client.
         unsafe {
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
+            let wpf_cell = e.CachedClassName().is_ok_and(|c| uia::is_wpf_cell(control_type, &c.to_string()));
+            let control_type = if wpf_cell { uia::control::DATA_ITEM } else { control_type };
             let is_password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true); // unknown: treat as secret
             let r = e.CachedBoundingRectangle().unwrap_or_default();
             let mut out = UiaElement {
@@ -818,6 +820,21 @@ impl Accessibility for WinAx {
         {
             return set_date(&live, kind, text, &self.style, self.background);
         }
+        // A drop-down that takes no text of its own (WPF): its option is chosen.
+        if e.control_type == uia::control::COMBO_BOX
+            && !e.is_password
+            && e.is_enabled
+            && !e.patterns.value
+            && e.patterns.expand_collapse
+            && let AxAction::Insert(text) | AxAction::Replace(text) = action
+            && !text.is_empty()
+        {
+            return match pick(&self.uia, &live, text) {
+                Ok(Picked::Yes) => Ok("ax-value"),
+                Ok(Picked::NotListed) => Err(NO_OPTION.into()),
+                _ => Err("bad_command: the list did not take that text".into()),
+            };
+        }
         // The current text, to append to (never read for a password field:
         // plan_act refuses those before anything is read or written).
         let current = if matches!(action, AxAction::Insert(_) | AxAction::Replace(_)) && !e.is_password {
@@ -954,6 +971,14 @@ impl Accessibility for WinAx {
         // What a branch holds is seen, and can be pressed, only once it is open.
         if matches!(act, UiaAct::Select) && e.control_type == uia::control::TREE_ITEM && e.patterns.expand_collapse {
             let _ = press(&live, UiaAct::Expand);
+        }
+        // WPF keeps what a cell was given until its row ends being edited: the
+        // table showed 25 and the program still had 20. A press on a row that
+        // is being edited ends it.
+        if matches!(act, UiaAct::SetValue(_))
+            && let Some(row) = uia::wpf_row(&self.last, e.handle).and_then(|r| self.store.get(r))
+        {
+            let _ = press(row, UiaAct::Invoke);
         }
         if matches!(act, UiaAct::SetValue(_)) {
             tell(&live, target.pid as u32);

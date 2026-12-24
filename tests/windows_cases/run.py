@@ -280,6 +280,21 @@ CASES["dialogos"] = (
     None,
     lambda s, files: {k: v for k, v in s.items() if k != "kind"} == dict(guardado="ventas.csv", abierto="ventas.csv"),
 )
+CASES["tabla_wpf"] = (
+    "en Controles pon 25 al precio de la silla, plan Oro, abre el pedido 2, provincia 4 y avisar",
+    [
+        'open "Controles"',
+        'type {combobox "Plan} "Oro"',
+        'type {cell "20} "25"',
+        "double {@row \"Pedido 2}",  # refused, and told: WPF looks for the real mouse
+        'press {row "Provincia 4"}',
+        'press {checkbox "Avisar"}',
+        'done "Hecho"',
+    ],
+    "background",
+    None,
+    lambda s, files: {k: v for k, v in s.items() if k != "kind"} == dict(plan="Oro", precio="Silla=25", provincia="Provincia 4", avisar="si"),
+)
 CASES["tabla"] = (
     "en Controles pon 25 al precio de la silla, abre el pedido 2, archiva el pedido 3 y elige la provincia 45",
     [

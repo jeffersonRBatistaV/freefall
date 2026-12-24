@@ -21,7 +21,7 @@ static class Controles {
 
     [STAThread] static void Main(string[] a) {
         kind = a[0]; SetProcessDPIAware();
-        if (kind == "dialogos") Dialogos(); else if (kind == "tabla") Tabla(); else if (a.Length > 1) Wpf(); else Forms();
+        if (kind == "dialogos") Dialogos(); else if (kind == "tabla_wpf") TablaWpf(); else if (kind == "tabla") Tabla(); else if (a.Length > 1) Wpf(); else Forms();
     }
 
     static void Forms() {
@@ -96,6 +96,30 @@ static class Controles {
         f.Controls.AddRange(new WF.Control[] { t, filas, larga });
         f.Shown += (s, e) => Tell();
         WF.Application.Run(f);
+    }
+
+    public class Producto {
+        string precio; public string Nombre { get; set; }
+        public string Precio { get { return precio; } set { if (precio != null) Tell("precio", Nombre + "=" + value); precio = value; } }
+    }
+
+    static void TablaWpf() {
+        var t = Named(new C.DataGrid { Height = 130, AutoGenerateColumns = false, CanUserAddRows = false }, "Productos");
+        t.Columns.Add(new C.DataGridTextColumn { Header = "Nombre", Binding = new W.Data.Binding("Nombre"), Width = 150 });
+        t.Columns.Add(new C.DataGridTextColumn { Header = "Precio", Binding = new W.Data.Binding("Precio"), Width = 100 });
+        t.ItemsSource = new List<Producto> { new Producto { Nombre = "Mesa", Precio = "10" }, new Producto { Nombre = "Silla", Precio = "20" } };
+        var plan = Named(new C.ComboBox { Width = 200 }, "Plan"); foreach (var x in new[] { "Basico", "Oro", "Plata" }) plan.Items.Add(x);
+        plan.SelectionChanged += (s, e) => Tell("plan", (string)plan.SelectedItem);
+        var filas = Named(new C.ListBox { Height = 80, Width = 250 }, "Pedidos"); foreach (var x in new[] { "Pedido 1", "Pedido 2", "Pedido 3" }) filas.Items.Add(x);
+        filas.MouseDoubleClick += (s, e) => Tell("abierto", (string)filas.SelectedItem);
+        var menu = new C.ContextMenu(); var archivar = new C.MenuItem { Header = "Archivar" }; archivar.Click += (s, e) => Tell("archivado", (string)filas.SelectedItem); menu.Items.Add(archivar); filas.ContextMenu = menu;
+        var larga = Named(new C.ListBox { Height = 100, Width = 250 }, "Provincia"); for (var i = 1; i <= 60; i++) larga.Items.Add("Provincia " + i);
+        larga.SelectionChanged += (s, e) => Tell("provincia", (string)larga.SelectedItem);
+        var aviso = new C.CheckBox { Content = "Avisar" }; aviso.Checked += (s, e) => Tell("avisar", "si");
+        var all = new C.StackPanel(); foreach (W.UIElement x in new W.UIElement[] { t, plan, filas, larga, aviso }) all.Children.Add(x);
+        var w = new W.Window { Title = "Controles", Width = 720, Height = 520, Left = 100, Top = 70, Content = all };
+        w.ContentRendered += (s, e) => Tell();
+        new W.Application().Run(w);
     }
 
     static T Named<T>(T e, string name) where T : W.DependencyObject { W.Automation.AutomationProperties.SetName(e, name); return e; }

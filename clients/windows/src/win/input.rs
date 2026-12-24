@@ -371,6 +371,12 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     y: y.floor() as i32,
                 };
                 let h = target_at(screen, target).ok_or("off_target_window")?;
+                // WPF looks for the real mouse at every press, and takes none
+                // that comes while it is elsewhere: a click did nothing and
+                // was told as done.
+                if wparam != 0 && probe::class_name(h).starts_with("HwndWrapper[") {
+                    return Err("bad_command: this program takes no clicks by position in Background".into());
+                }
                 let mut client = screen;
                 // SAFETY: valid window and out pointer.
                 unsafe {

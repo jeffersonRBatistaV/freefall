@@ -142,6 +142,19 @@ pub fn reads_cell(control_type: i32, is_password: bool, under_password: bool) ->
     !is_password && !under_password && control_type == control::DATA_ITEM
 }
 
+/// WPF calls the cells of its tables "custom".
+pub fn is_wpf_cell(control_type: i32, class: &str) -> bool {
+    control_type == control::CUSTOM && class == "DataGridCell"
+}
+
+/// The row of a WPF table that a cell is in.
+pub fn wpf_row(roots: &[UiaElement], cell: usize) -> Option<usize> {
+    roots.iter().find_map(|r| {
+        let mine = r.class_name == "DataGridRow" && r.children.iter().any(|c| c.handle == cell && c.class_name == "DataGridCell");
+        if mine { Some(r.handle) } else { wpf_row(&r.children, cell) }
+    })
+}
+
 /// Is this window class that classic control? Windows Forms and Delphi call
 /// theirs "WindowsForms10.COMBOBOX.app.0..." and "TComboBox".
 pub fn is_classic(class: &str, control: &str) -> bool {
@@ -883,6 +896,15 @@ mod tests {
         assert_eq!(forms_strip(&of(forms, 50009), 2), Some(9));
         assert_eq!(forms_strip(&of(forms, control::MENU_BAR), 2), None);
         assert_eq!(forms_strip(&of("Notepad", 50009), 2), None);
+    }
+
+    #[test]
+    fn a_wpf_cell_is_a_cell() {
+        let el = |handle, class: &str, children| UiaElement { handle, class_name: class.into(), children, ..Default::default() };
+        let top = [el(1, "Window", vec![el(2, "DataGridRow", vec![el(3, "DataGridCell", vec![])]), el(4, "DataGridCell", vec![])])];
+        assert_eq!((wpf_row(&top, 3), wpf_row(&top, 4)), (Some(2), None));
+        assert!(is_wpf_cell(control::CUSTOM, "DataGridCell"));
+        assert!(!is_wpf_cell(control::DATA_ITEM, "DataGridRow") && !is_wpf_cell(control::CUSTOM, "DatePicker"));
     }
 
     #[test]
