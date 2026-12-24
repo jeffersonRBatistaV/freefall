@@ -222,3 +222,11 @@ def test_a_field_first_seen_full_is_told():
     assert [k[1] for k in s.had] == ["Nombre"]
     s.look({1: {**NAME, "value": "Ana Ruiz"}, 2: {**other, "value": "a@x.com"}, 4: SAVE})
     assert not s.had  # it was still being typed
+
+
+def test_an_option_goes_by_the_name_of_its_list():
+    plan, gold = {"role": "combobox", "title": "Plan"}, {"role": "row", "title": "Oro"}
+    t = Teaching("Alta", ["Ana", "Oro"], "")
+    for verb, el, text in (("el_type", NAME, "Ana"), ("el_press", plan, None), ("el_press", gold, None), ("el_press", SAVE, None)):
+        t.saw(Command(verb, {"element": el, **({"text": text} if text else {})}, "", 0), el, {1: el})
+    assert t.finish("Ana | Oro").fields == ["Nombre", "Plan"]

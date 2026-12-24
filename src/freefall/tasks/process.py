@@ -188,6 +188,10 @@ class Teaching:
                 step[k] = mark(step[k], self.values)
         for i in _MARKED.findall(step.get("text", "")):
             self.fields.setdefault(int(i), name[:60])
+        # An option goes by the name of the list it was chosen in.
+        if self.steps and self.steps[-1].get("label") and role(self.steps[-1]) in ("combobox", "popupbutton"):
+            for i in _MARKED.findall(step.get("label", "")):
+                self.fields.setdefault(int(i), self.steps[-1]["label"][:60])
         self.steps.append(step)
 
     def finish(self, after: str) -> Process:

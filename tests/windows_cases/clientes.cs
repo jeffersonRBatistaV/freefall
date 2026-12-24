@@ -25,10 +25,12 @@ class Clientes : Form {
         public readonly ComboBox plan = new ComboBox { Left = 120, Top = 100, Width = 260, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Plan" };
         public readonly CheckBox avisos = new CheckBox { Text = "Recibe avisos", Left = 120, Top = 140, Width = 200 };
         public readonly Button guardar = new Button { Text = "Guardar", Left = 120, Top = 190, Width = 100, Height = 32 };
+        public string elegido = "Básico"; // what the program heard, not what the box shows
         readonly Label mal = new Label { Left = 120, Top = 165, Width = 260 };
         public Alta(Action<Alta> save) {
             Text = "Nuevo cliente"; TopMost = true; ClientSize = new Size(420, 240); StartPosition = FormStartPosition.CenterParent;
             plan.Items.AddRange(new object[] { "Básico", "Oro", "Plata" }); plan.SelectedIndex = 0;
+            plan.SelectedIndexChanged += (s, e) => { elegido = plan.Text; };
             Controls.AddRange(new Control[] { new Label { Text = "Nombre", Left = 20, Top = 23 }, nombre, new Label { Text = "Correo", Left = 20, Top = 63 }, correo,
                 new Label { Text = "Plan", Left = 20, Top = 103 }, plan, avisos, mal, guardar });
             guardar.Click += (s, e) => { if (!correo.Text.Contains("@")) { mal.Text = "El correo no es válido"; return; } save(this); Close(); };
@@ -43,7 +45,7 @@ class Clientes : Form {
         nuevo.Click += (s, e) => {
             open = new Alta(a => {
                 list.Rows.Add(a.nombre.Text, a.correo.Text, a.plan.Text, a.avisos.Checked ? "sí" : "no");
-                rows.Add("[" + Q(a.nombre.Text) + "," + Q(a.correo.Text) + "," + Q(a.plan.Text) + "," + Q(a.avisos.Checked ? "sí" : "no") + "]");
+                rows.Add("[" + Q(a.nombre.Text) + "," + Q(a.correo.Text) + "," + Q(a.elegido) + "," + Q(a.avisos.Checked ? "sí" : "no") + "]");
                 Tell();
             });
             open.Show(this);

@@ -27,6 +27,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Controls::{COMBOBOXINFO, GetComboBoxInfo};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     CB_GETCURSEL, CBN_EDITCHANGE, CBN_EDITUPDATE, CBN_SELCHANGE, CBN_SELENDOK, EN_CHANGE, GA_ROOT, GetAncestor, GetDlgCtrlID, GetForegroundWindow, GetParent,
@@ -242,6 +243,25 @@ impl WinAx {
             }
             Ok(out)
         }
+    }
+
+    /// The native drop-down whose open list has this option: its list is often
+    /// a window of its own.
+    fn combo_of(&self, option: usize) -> Option<IUIAutomationElement> {
+        fn all<'a>(e: &'a UiaElement, out: &mut Vec<&'a UiaElement>) {
+            out.push(e);
+            e.children.iter().for_each(|c| all(c, out));
+        }
+        let mut found = Vec::new();
+        self.last.iter().for_each(|r| all(r, &mut found));
+        let lists: Vec<isize> = found.iter().filter(|e| e.native_window != 0 && uia::holds(e, option)).map(|e| e.native_window).collect();
+        let combo = found.iter().filter(|e| e.control_type == uia::control::COMBO_BOX && e.native_window != 0).find(|e| {
+            let mut info = COMBOBOXINFO { cbSize: size_of::<COMBOBOXINFO>() as u32, ..Default::default() };
+            uia::holds(e, option)
+                // SAFETY: a plain query; the structure says its size.
+                || unsafe { GetComboBoxInfo(probe::hwnd(e.native_window), &mut info) }.is_ok() && lists.contains(&(info.hwndList.0 as isize))
+        })?;
+        self.store.get(combo.handle).cloned()
     }
 
     fn patterns(e: &IUIAutomationElement) -> Patterns {
@@ -494,7 +514,7 @@ fn tell_window(h: HWND, pid: u32) {
         let ok = SendMessageTimeoutW(to, m, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, 1000, Some(&mut out));
         (ok.0 != 0).then_some(out)
     };
-    let is = |h: HWND, class: &str| probe::class_name(h).eq_ignore_ascii_case(class);
+    let is = |h: HWND, class: &str| uia::is_classic(&probe::class_name(h), class);
     let parent = |h: HWND| unsafe { GetParent(h) }.unwrap_or_default();
     let (control, codes): (HWND, &[u32]) = if is(h, "Edit") && is(parent(h), "ComboBox") {
         (parent(h), &[CBN_EDITUPDATE, CBN_EDITCHANGE])
@@ -675,6 +695,30 @@ impl Accessibility for WinAx {
             && in_libreoffice
         {
             return Err(KEYS_ONLY.into());
+        }
+        // An option of an open native drop-down: selecting it there only marks
+        // it, and the box kept the value it had.
+        if matches!(act, UiaAct::Select | UiaAct::Invoke | UiaAct::DefaultAction)
+            && e.control_type == uia::control::LIST_ITEM
+            && let Some(combo) = self.combo_of(e.handle)
+        {
+            // SAFETY: pattern calls on a live element of the bound target.
+            let before = unsafe {
+                combo
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|p| p.CurrentValue())
+                    .map(|v| v.to_string())
+                    .unwrap_or_default()
+            };
+            choose(&self.uia, &combo, &before, &e.name, true, target.pid as u32)?;
+            tell(&combo, target.pid as u32);
+            // SAFETY: as above.
+            unsafe {
+                if let Ok(p) = combo.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+                    let _ = p.Collapse();
+                }
+            }
+            return Ok(act.via());
         }
         // SAFETY: pattern calls on a live element of the bound target.
         unsafe {

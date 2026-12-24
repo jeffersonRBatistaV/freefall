@@ -140,6 +140,15 @@ pub fn reads_cell(control_type: i32, is_password: bool, under_password: bool) ->
     !is_password && !under_password && control_type == control::DATA_ITEM
 }
 
+/// Is this window class that classic control? Windows Forms and Delphi call
+/// theirs "WindowsForms10.COMBOBOX.app.0..." and "TComboBox".
+pub fn is_classic(class: &str, control: &str) -> bool {
+    let same = |s: &str| s.eq_ignore_ascii_case(control);
+    same(class)
+        || class.strip_prefix('T').is_some_and(same)
+        || (class.starts_with("WindowsForms") && class.split('.').nth(1).is_some_and(same))
+}
+
 /// The number a text gives a slider: "70", "70%", "12,5".
 pub fn slider_number(text: &str) -> Option<f64> {
     let t = text.trim().trim_end_matches('%').trim_end().replace(',', ".");
@@ -215,7 +224,8 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
         title: if list_arrow(e) { Some(format!("{} (arrow that opens its list)", e.name)) } else { non_empty(&e.name) },
         label: non_empty(&e.help_text),
         placeholder: None,
-        id: non_empty(&e.automation_id),
+        // Windows Forms gives the window's own number, another one each time.
+        id: non_empty(&e.automation_id).filter(|id| e.native_window == 0 || *id != e.native_window.to_string()),
         value: if e.is_password { None } else { e.value.clone() },
         enabled: e.is_enabled,
         secure: e.is_password,
@@ -767,6 +777,20 @@ mod tests {
             "the value is never in the cache request"
         );
     }
+    #[test]
+    fn a_control_of_windows_forms_is_the_classic_one() {
+        assert!(is_classic("ComboBox", "COMBOBOX") && is_classic("TComboBox", "ComboBox"));
+        assert!(is_classic("WindowsForms10.COMBOBOX.app.0.bb8560_r6_ad1", "ComboBox"));
+        assert!(!is_classic("WindowsForms10.Window.8.app.0.EDIT", "Edit") && !is_classic("ComboBoxEx32", "ComboBox"));
+    }
+
+    #[test]
+    fn a_window_number_is_no_name() {
+        let e = UiaElement { automation_id: "4070".into(), native_window: 4070, ..Default::default() };
+        assert_eq!(to_ax(&e, &|_| None).id, None);
+        assert_eq!(to_ax(&UiaElement { native_window: 1, ..e }, &|_| None).id.as_deref(), Some("4070"));
+    }
+
     #[test]
     fn background_refuses_focus_stealing_actions() {
         // #747: in Background mode, Focus and Press-on-a-field (which plans

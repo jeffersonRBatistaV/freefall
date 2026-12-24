@@ -36,6 +36,8 @@ SITE = f"http://127.0.0.1:{PAGES}/?c="
 KEEP = bool(os.environ.get("FREEFALL_CASES_KEEP"))  # leave each case's folder behind
 PATIENCE = 6  # looks at a page that does not show the next control yet
 
+COPY = """<!DOCTYPE html><html lang="es"><meta charset="utf-8"><title>Clientes</title><body><h1>Clientes</h1><button id="n">Nuevo cliente</button></body></html>"""
+
 # case: (request, the model's turns, mode, sends announced, what must be true)
 CASES = {
     "correo": (
@@ -160,7 +162,9 @@ CASES = {
             'open "Clientes"',
             '{?button "Nuevo cliente"}process "Alta de cliente" "Ana Ruiz" "ana@x.com" "Oro"',
             'press {button "Nuevo cliente"}',
-            'type {field "Nombre} "Ana Ruiz"\ntype {field "Correo} "ana@x.com"\ntype {combobox "Plan"} "Oro"\npress {checkbox "Recibe avisos"}\npress {button "Guardar"}',
+            'type {field "Nombre} "Ana Ruiz"\ntype {field "Correo} "ana@x.com"\npress {combobox "Plan"}',
+            'press {row "Oro"}',
+            'press {checkbox "Recibe avisos"}\npress {button "Guardar"}',
             '{?button "Nuevo cliente"}process end',
             'repeat "Alta de cliente" "Luis Gil" "luis@x.com" "Plata"\nrepeat "Alta de cliente" "Eva Sol" "eva@x.com" "Oro"\nrepeat "Alta de cliente" "Teo Paz" "teo@x.com" "Plata"',
             'done "Los cuatro"',
@@ -182,6 +186,24 @@ CASES = {
         None,
         lambda s, files: s["rows"] == [[n, n.split()[0].lower() + "@x.com", p, "sí"] for n, p in
                                        [("Ana Ruiz", "Oro"), ("Luis Gil", "Plata"), ("Eva Sol", "Oro")]],
+    ),
+    "escritorio_copia": (  # everything a copy needs to know is there to be seen
+        "clona el programa Clientes en un archivo html que funcione igual",
+        [
+            'open "Clientes"',
+            '{?button "Nuevo cliente"}read',
+            'note "Lista: tabla con Nombre, Correo, Plan y Avisos; el botón Nuevo cliente abre el formulario"\npress {button "Nuevo cliente"}',
+            'press {combobox "Plan"}',
+            '{?row "Plata"}{?row "Oro"}{?row "Básico"}press {row "Plata"}',
+            'type {field "Nombre} "Prueba"\npress {button "Guardar"}',
+            '{text "El correo no es válido"}{?combobox "Plan" = "Plata"}note "Formulario: Nombre, Correo, Plan (Básico, Oro, Plata), Recibe avisos; sin @ dice El correo no es válido"\n'
+            'file "clientes.html" "Copia de Clientes: la lista y el formulario con sus reglas"',
+            COPY,
+            'done "La copia está en clientes.html"',
+        ],
+        "background",
+        None,
+        lambda s, files: s["rows"] == [] and any("clientes.html" in a and re.search(r"\[[23] pictures\]", a) and "Básico, Oro, Plata" in a for a in asked),
     ),
     "archivos": (
         "ordena mi carpeta Descargas: los PDF en una carpeta y las fotos en otra",
@@ -252,7 +274,8 @@ class Model(BaseHTTPRequestHandler):
         q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         last = q["messages"][-1]["content"]
         screen = last if isinstance(last, str) else "\n".join(p.get("text", "") for p in last)
-        asked.append(f"t={time.time():.1f}\n{screen}")
+        seen = sum(p.get("type") == "image_url" for m in q["messages"] if isinstance(m["content"], list) for p in m["content"])
+        asked.append(f"t={time.time():.1f}\n[{seen} pictures]\n{screen}")
         line = fill(turns[0], screen) if turns else 'done "sin guion"'
         if line is not None:
             waited = 0
