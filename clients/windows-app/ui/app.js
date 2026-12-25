@@ -323,15 +323,45 @@ let sending = null; // the Transcribing line, until the words are known
 function notHeard() { sending?.remove(); hearing?.remove(); hearing = null; }
 function label(text) { return feed(el("div", { class: "label" }, text)); }
 
-function speak(text) {
+function speak(text, then) {
   if (REMOTE || !snap.settings.speak_replies || !window.speechSynthesis) return;
   const u = new SpeechSynthesisUtterance(text);
   u.lang = LANG === "es" ? "es-ES" : "en-US";
   speechSynthesis.cancel();
   // Hands-free must not take Freefall's own voice for a request.
   call("speaking", { on: true }).catch(() => {});
-  u.onend = u.onerror = () => { if (!speechSynthesis.pending) call("speaking", { on: false }).catch(() => {}); };
+  u.onend = u.onerror = () => { if (!speechSynthesis.pending) call("speaking", { on: false }).catch(() => {}); then?.(); };
   speechSynthesis.speak(u);
+}
+
+// A question out loud, and its answer by voice. The microphone is opened only
+// while one waits, unless the user had it open already.
+const waitingAsk = () => [...document.querySelectorAll('.ask:not([data-ask="consent_needed"])')].pop();
+let micForAsk = null;
+function listenForAnswer() {
+  if (micForAsk || handsFree || !snap.settings.stt || !waitingAsk()) return;
+  micForAsk = setInterval(() => {
+    if (waitingAsk()) return;
+    clearInterval(micForAsk);
+    micForAsk = null;
+    call("hands_free", { on: false }).catch(() => {});
+  }, 400);
+  call("hands_free", { on: true }).catch(() => {});
+}
+function askAloud(question) {
+  speak(`${question}. ${t("sayYesNo")}`, listenForAnswer);
+}
+// The words heard while a question waits are its answer: "sí", "no", or
+// "confirmo?" when a plain yes is not enough (audio/utterance.py).
+function answerByVoice(text) {
+  const card = waitingAsk();
+  if (!card || REMOTE) return false;
+  clearTimeout(waitTimer);
+  notHeard();
+  if (text === "sí") card.querySelector(".btn.primary").click();
+  else if (text === "no") card.querySelector(".btn:not(.primary)").click();
+  else speak(t(text === "confirmo?" ? "sayConfirm" : "sayYesNo"), listenForAnswer);
+  return true;
 }
 
 // `offer`: a box to tick with the answer ("always allow this").
@@ -420,7 +450,7 @@ function handleAgent(e) {
       if (e.label.startsWith("Writing ")) { if (steps) now(t("writing", { name: e.label.slice(8) })); else label(t("writing", { name: e.label.slice(8) })); }
       break;
     case "heard":
-      heard(e.text, e.last);
+      if (!(e.last && answerByVoice(e.text))) heard(e.text, e.last);
       break;
     case "say":
       if (live === "on") closeLog(""); // Live has no task end: its answer closes the steps
@@ -458,7 +488,7 @@ function handleAgent(e) {
       if (e.ahead?.length) {
         const list = e.ahead.map((k) => t("ahead_" + k)).join(", ");
         askCard(e.id, t("aheadTitle"), `${list}. ${t("aheadBody")}`, t("aheadYes"), t("aheadNo"), (ok) => call("confirm", { id: e.id, approved: ok }), e.countdown_s);
-        speak(`${t("aheadTitle")} ${list}`);
+        askAloud(`${t("aheadTitle")} ${list}`);
         break;
       }
       if (e.auto) {
@@ -467,7 +497,8 @@ function handleAgent(e) {
       }
       askCard(e.id, t("confirmTitle"), e.rest ? `${e.summary}. ${t("restOfTask")}` : e.summary, t("allow"), t("deny"), (ok, always) => call("confirm", { id: e.id, approved: ok, always }), e.countdown_s,
         e.always ? t("alwaysAllow", { name: e.always[0], app: appName(e.always[1]) }) : null);
-      speak(`${t("confirmTitle")} ${e.summary}`);
+      const pressed = /^(?:press|click) .*?(?:button|link|menu ?item|tab) "([^"]{1,60})"/.exec(e.summary)?.[1];
+      askAloud(`${t("confirmTitle")} ${pressed ? t("sayPress", { name: pressed }) : e.summary.replace(/ ?#\d+/g, "")}`);
       break;
     case "task":
       // A task this window did not start (Claude Code over MCP): show what it is.

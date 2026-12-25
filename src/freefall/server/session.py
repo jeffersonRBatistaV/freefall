@@ -23,7 +23,7 @@ from ..audio.live_words import LiveWords
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
-from ..audio.utterance import clean_transcript, heard_speech, is_stop
+from ..audio.utterance import clean_transcript, heard_speech, is_stop, spoken_answer
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import (
@@ -406,6 +406,7 @@ class Session:
         self.learned = learned.Learned(cfg.learn_dir) if getattr(cfg, "learn_dir", "").strip() else None
         self.lessons = set()  # skills being written, after their task ended
         self.always = set()  # confirmations answered "always allow"
+        self.asking = {}  # confirmations waiting: id -> only "confirm" says yes
         self.permits = set()  # (task id, kind): what the user allowed for a whole task (permits.py)
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
@@ -459,6 +460,8 @@ class Session:
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
+        if kind == "confirm.request":
+            self.asking.setdefault(key, False)  # True was set by whoever asks
         try:
             await self.emit(kind, **data)
             async with asyncio.timeout(timeout):
@@ -467,6 +470,7 @@ class Session:
             return None
         finally:
             self.pending.pop(key, None)
+            self.asking.pop(key, None)
 
     def resolve(self, key, value):
         future = self.pending.get(key)
@@ -740,6 +744,13 @@ class Session:
             text = clean_transcript(text)
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
+                return
+            if self.asking and not is_stop(text):
+                # Said while a question waits: it answers it, it is no task.
+                # The app gets the answer and replies as with its buttons.
+                strict = self.asking[next(reversed(self.asking))]
+                said = {"yes": "sí", "no": "no", "confirm?": "confirmo?"}.get(spoken_answer(text, strict), text)
+                await self.emit("live.transcript", role="user", text=said, final=True)
                 return
             await self.show_words(text, final=True)
             failure = "Speech recognized. Task did not start."
@@ -1531,6 +1542,8 @@ class Session:
             return
         await self.label("Waiting for you")
         key = uuid.uuid4().hex
+        if {"delete", "login"} & set(kinds):
+            self.asking[key] = True
         said = await self.request(
             key, "confirm.request", self.ask_s, confirm_id=key, summary=", ".join(kinds), countdown_s=self.ask_s, ahead=kinds
         )

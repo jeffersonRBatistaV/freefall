@@ -247,6 +247,8 @@ class WireGate(SafetyGate):
         # asks even with confirmations off.
         if verdict.force and verdict.reason != target:
             what += f" ({verdict.reason})"
+        if verdict.force:
+            s.asking[key] = True  # by voice, only "confirm" says yes
         approved = await s.request(
             key,
             "confirm.request",

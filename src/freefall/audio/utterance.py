@@ -140,3 +140,29 @@ def is_stop(text: str) -> bool:
     # "stop, stop" / "arrête arrête"
     parts = s.split()
     return len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _STOP_WORDS
+
+
+# What answers a question, said aloud. The whole utterance must be made of
+# these: "si no" or "no se" answers nothing, and the question goes on waiting.
+_SURE = ("confirmo", "confirmado", "autorizo", "confirm")
+_YES = ("si", "claro", "que si", "dale", "ok", "okay", "vale", "de acuerdo", "permitir", "permitelo", "permitido",
+        "adelante", "hazlo", "yes", "allow", "go ahead", "do it", *_SURE)
+_NO = ("no", "no gracias", "no lo hagas", "no permitir", "no permitas", "no confirmo", "no autorizo", "denegar",
+       "deniego", "negar", "negativo", "don't", "deny")
+
+
+def _made_of(said: str, phrases: tuple) -> bool:
+    one = "|".join(sorted(map(re.escape, phrases), key=len, reverse=True))
+    return re.fullmatch(rf"(?:{one})(?: (?:{one}))*", said) is not None
+
+
+def spoken_answer(text: str, strict: bool = False) -> str | None:
+    """"yes", "no", or None when it says neither. `strict` (paying, deleting,
+    passwords): a yes is only "confirm"; a plain yes gives "confirm?"."""
+    said = re.sub(r"\b(?:por favor|please|freefall)\b", " ", _norm(clean_transcript(text)))
+    said = " ".join(said.split())
+    if _made_of(said, _NO):
+        return "no"
+    if not _made_of(said, _YES):
+        return None
+    return "confirm?" if strict and not set(said.split()) & set(_SURE) else "yes"
