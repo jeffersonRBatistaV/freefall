@@ -17,6 +17,7 @@ prompt:
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -24,7 +25,10 @@ import stat
 import time
 import unicodedata
 from contextlib import suppress
+from io import BytesIO
 from pathlib import Path
+
+from PIL import Image
 
 from .files import FileError
 
@@ -104,6 +108,70 @@ def _natural(path: Path):
 
 def _size(n: int) -> str:
     return f"{n} B" if n < 1024 else f"{n / 1024:.0f} KB" if n < 1 << 20 else f"{n / (1 << 20):.1f} MB"
+
+
+class Captures:
+    """`capture "Inbox"`: what was on screen, as a picture the user keeps, in
+    Freefall's own folder inside their Pictures. One folder for each piece of
+    work; nothing there is ever written over."""
+
+    MOST = 200  # of one task
+    REST_S = 600  # after this long without one, the next begins a folder
+
+    def __init__(self, home: str, now=time.time, one_app=lambda: False) -> None:
+        """one_app: true while the frames show one app's windows on black."""
+        self.home, self.now, self.one_app = home, now, one_app
+        self.dir: Path | None = None
+        self.last, self.n = 0.0, 0
+        self.seen: dict[str, str] = {}
+
+    def _folder(self) -> Path:
+        root = _on_disk("Pictures", self.home)
+        if root is None:
+            raise FileError("there is no Pictures folder here")
+        day = time.strftime("%Y-%m-%d %H.%M", time.localtime(self.now()))
+        for i in range(1, 1000):
+            path = root / "Freefall" / (day if i == 1 else f"{day} ({i})")
+            try:
+                path.mkdir(parents=True)
+                return path
+            except FileExistsError:
+                continue
+        raise FileError("no folder could be made for the pictures")
+
+    @staticmethod
+    def windows(png: bytes) -> bytes:
+        """The picture without the black around the windows of the one app."""
+        img = Image.open(BytesIO(png)).convert("RGB")
+        box = img.convert("L").point(lambda v: 255 if v > 6 else 0).getbbox()
+        if box is None or box == (0, 0, *img.size):
+            return png
+        out = BytesIO()
+        img.crop(box).save(out, "PNG")
+        return out.getvalue()
+
+    def save(self, name: str, png: bytes) -> tuple[Path, str]:
+        """(the file, the name of an earlier one with the very same picture)"""
+        name = " ".join(re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", name).split()).strip(". ")
+        name = re.sub(r"(?i)\.(png|jpe?g)$", "", name)[:80].strip(". ")
+        Folders._check(name)
+        if self.dir is None or not self.dir.is_dir() or self.now() - self.last > self.REST_S:
+            self.dir, self.n, self.seen = self._folder(), 0, {}
+        if self.n >= self.MOST:
+            raise FileError(f"{self.MOST} pictures were saved already")
+        for i in range(1, self.MOST + 2):
+            path = self.dir / (f"{name}.png" if i == 1 else f"{name} ({i}).png")
+            try:
+                with open(path, "xb") as f:
+                    f.write(png)
+                break
+            except FileExistsError:
+                continue
+        self.last, self.n = self.now(), self.n + 1
+        mark = hashlib.sha256(png).hexdigest()
+        same = self.seen.get(mark, "")
+        self.seen.setdefault(mark, path.name)
+        return path, same
 
 
 class Folders:

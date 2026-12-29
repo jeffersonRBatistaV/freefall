@@ -14,6 +14,9 @@ One command per line; a line is executed as soon as its newline arrives.
     copy X Y W H        (copy that part of the screenshot to the clipboard as
                          an image; the brain crops the frame, the client only
                          puts the picture on the clipboard)
+    capture "Name" [X Y W H]  (save what is on screen, or that part of it, as a
+                         picture file; the brain does it, the client is not told)
+    failed "why"        (the task cannot be done: it ends, and not as done)
     press #N | click #N  type #N "text"  focus #N   (act on element N of the
                                                      accessibility table)
     point X Y ["label"] | point #N ["label"]        (Guide: show, never act)
@@ -72,6 +75,8 @@ VERBS = {
     "process",
     "repeat",
     "watch",
+    "capture",
+    "failed",
 } | INK_VERBS
 QUOTED = r'"(?:[^"\\]|\\.)*"'
 # A control by what it is called, also one that is not on screen yet:
@@ -117,7 +122,7 @@ SHOW_VERBS = {"point_at", "el_point"} | draw.ALL_DRAW_VERBS
 # Element-id lines the client resolves in its table (acting or not).
 ELEMENT_REF_VERBS = ELEMENT_VERBS | {"el_point"} | draw.ELEMENT_DRAW_VERBS
 # Lines with screenshot coordinates (grid conversion, stale checks).
-COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy"}
+COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy", "capture"}
 # Everything Guide mode lets through. Anything else (including `open`) is
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
@@ -439,6 +444,27 @@ def parse_line(
             return bad('file needs what it holds: file "index.html" "..."')
         return Command("file", {"name": fm.group(1).strip(), "text": what}, raw, index)
 
+    if verb == "capture":
+        cm = re.fullmatch(rf'"([^"]{{1,100}})"(?:\s+({_NUM})[\s,]+({_NUM})[\s,]+({_NUM})[\s,]+({_NUM}))?', rest)
+        if cm is None or not cm[1].strip():
+            return bad('capture needs a name: capture "Inbox", or with a part of the screen: capture "Inbox" X Y W H') if verb_word.islower() and '"' in rest else None
+        args = {"name": cm[1].strip()}
+        if cm[2] is not None:
+            v = _nums(list(cm.groups()[1:]), 4)
+            if v is None or v[2] < MIN_COPY_PX or v[3] < MIN_COPY_PX:
+                return bad(f"capture needs W and H of at least {MIN_COPY_PX}")
+            if not in_bounds(v[0], v[1]):
+                return bad("capture region starts outside screenshot")
+            args |= {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}
+        return Command("capture", args, raw, index)
+
+    if verb == "failed":
+        # Only in quotes: "failed to load" is prose.
+        why = re.fullmatch(rf"({QUOTED})", rest)
+        if why is None or not _unquote(why[1]).strip():
+            return bad('failed needs the reason: failed "the page asks to sign in"') if verb_word.islower() and rest.startswith('"') else None
+        return Command("failed", {"text": _unquote(why[1]).strip()}, raw, index)
+
     if verb == "read":
         what = re.fullmatch(r'(?:"([^"]{1,120})")?', rest)
         if what is None:
@@ -653,6 +679,8 @@ def format_command(cmd: Command) -> str:
         return f"scroll {a['x']} {a['y']} {a['dx']} {a['dy']}"
     if cmd.verb in RECT_VERBS:
         return f"{cmd.verb} {a['x']} {a['y']} {a['w']} {a['h']}"
+    if cmd.verb == "capture" and "x" in a:
+        return f"capture {quote(a['name'])} {a['x']} {a['y']} {a['w']} {a['h']}"
     if cmd.verb == "point_at":
         return f"point {a['x']} {a['y']}" + (f" {quote(a['label'])}" if a.get("label") else "")
     if cmd.verb == "circle":
@@ -678,7 +706,7 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
     for kx, ky in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
         if kx in a:
             a[kx], a[ky] = grid_to_px(a[kx], width), grid_to_px(a[ky], height)
-    if cmd.verb in RECT_VERBS:
+    if cmd.verb in RECT_VERBS or cmd.verb == "capture" and "w" in a:
         a["w"], a["h"] = grid_len_to_px(a["w"], width), grid_len_to_px(a["h"], height)
     if cmd.verb == "circle":
         a["r"] = grid_len_to_px(a["r"], round((width + height) / 2))

@@ -176,6 +176,7 @@ def finished(store_, s, skill=None, steers=(), steps=6, status="done", user=True
         ({}, 1),
         (dict(steps=4), 0),  # short
         (dict(status="stuck"), 0),
+        (dict(status="failed"), 0),  # what did not come out teaches nothing
         (dict(user=False), 0),  # an MCP client's or the live model's task
         (dict(skill="s"), 0),  # its skill did the job
         (dict(skill="s", steers=["no, el otro"]), 1),  # corrected by the user: so is the skill

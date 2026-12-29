@@ -10,6 +10,7 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import re
 import subprocess
@@ -230,7 +231,7 @@ def keeps_app(
         return False
     if v in ("move", "scroll"):
         return "x" not in a or isinstance(hit, dict)
-    if v in ("wait", "say", "note", "point", "inspect", "type", "file", "folder", "rename", "read", "process", "repeat", "watch"):
+    if v in ("wait", "say", "note", "point", "inspect", "type", "file", "folder", "rename", "read", "process", "repeat", "watch", "capture", "failed"):
         return True
     if v in ("click", "double", "el_focus", "el_type", "el_press"):
         el = a.get("element") if v.startswith("el_") else hit
@@ -540,7 +541,7 @@ def same_app(opened: str, front: str) -> bool:
 
 @dataclass
 class RunResult:
-    status: str  # done | asked | unverified | max_turns | timeout | stopped | stuck | error
+    status: str  # done | failed | asked | unverified | max_turns | timeout | stopped | stuck | error
     summary: str = ""
     turns: int = 0
     commands: int = 0
@@ -620,6 +621,7 @@ class Brain:
         pointer=None,
         files=None,
         folders=None,
+        captures=None,
         reader=None,
         thinker=None,
         processes=None,
@@ -665,6 +667,9 @@ class Brain:
         self.files = files
         # folders.Folders for `folder` and `rename` lines; None = not here.
         self.folders = folders
+        # folders.Captures for `capture` lines; None = not here.
+        self.captures = captures
+        self._gave_up: str | None = None  # `failed "why"`
         # `await reader()`: the whole text of the window, for `read` lines; None = not here.
         self.reader = reader
         # Taught processes by name (tasks/process.py); None = not in this session.
@@ -895,7 +900,7 @@ class Brain:
         self.task = f"{self.task}\nThen, while you worked, the user said (the latest wins): {text}"
         self.feedback.append(f"The user just said: {text!r}. Change what you are doing to follow it.")
         self._steers += 1
-        self._done_summary = None
+        self._done_summary = self._gave_up = None
         # A step the user now asks for again is not a mistaken repeat.
         self._effective, self._prev_actions = [], []
         self._typed_turns = {}
@@ -1727,7 +1732,7 @@ class Brain:
             self.confirmed.append(f"{cmd.as_written} (skipped: {self._missed} did not get there)")
             self._finish_timing(timing)
             return
-        if self._steps is not None and self._missed and cmd.verb in ("named", "done"):
+        if self._steps is not None and self._missed and cmd.verb in ("named", "done", "failed", "capture"):
             self._end_line(cmd, timing, cmd.as_written, f"skipped: {self._missed} did not run")
             return
         if self._stopping():
@@ -1789,6 +1794,18 @@ class Brain:
             if assessment is not None:
                 assessment.cancel()  # nothing on the screen is touched
             await self._file(cmd, timing, frame)
+            return
+        if cmd.verb == "capture":
+            if assessment is not None:
+                assessment.cancel()  # nothing on the screen is touched
+            await self._capture(cmd, timing)
+            return
+        if cmd.verb == "failed":
+            if assessment is not None:
+                assessment.cancel()
+            timing.extra["verdict"] = "allow"
+            self._gave_up = cmd.args["text"]
+            self._end_line(cmd, timing, "failed", "ok")
             return
         if cmd.verb == "read":
             if assessment is not None:
@@ -2141,6 +2158,45 @@ class Brain:
         if told:
             self.feedback.append(told)
         self._finish_timing(timing)
+
+    async def _capture(self, cmd: Command, timing: ActionTiming) -> None:
+        """Keep what is on screen as a picture of the user's."""
+        from ..server.dispatch import crop_png
+        from ..server.steps import Steps
+
+        timing.extra["verdict"] = "allow"
+        a = cmd.args
+        shown, same = f"capture {quote(a['name'])}", ""
+        if "x" not in a:  # a part is of the screen the model saw
+            await (self._steps or Steps(self, {})).settle()
+        if self._stopping():
+            self._end_line(cmd, timing, shown, "skipped: interrupted")
+            return
+        frame = self.ring.newest()
+        try:
+            if self.captures is None:
+                raise FileError("pictures cannot be saved in this session")
+            if frame is None or (self.frame_ready is not None and not self.frame_ready(frame)):
+                raise FileError("the screen cannot be seen right now")
+            if self.cfg.dry_run:
+                status, told = "ok, simulated", ""
+            else:
+                part = crop_png(frame, a if "x" in a else dict(x=0, y=0, w=frame.width, h=frame.height))
+                if part is None:
+                    raise FileError("there is nothing in that part of the screen")
+                png = base64.b64decode(part["png"])
+                if "x" not in a and self.captures.one_app():
+                    png = self.captures.windows(png)
+                path, same = await asyncio.to_thread(self.captures.save, a["name"], png)
+                status, told = "ok", f"{shown} is saved as {path}"
+                if same:
+                    told += f". It is the very same picture as {same}: the screen had not changed"
+                self._ran_action = True
+        except (FileError, OSError) as exc:
+            why = str(exc) if isinstance(exc, FileError) else type(exc).__name__
+            status, told = f"error: {why}", f"{shown} was not saved: {why}"
+            timing.extra["error"] = "capture"
+        self._end_line(cmd, timing, shown, status, told)
 
     async def _read(self, cmd: Command, timing: ActionTiming) -> None:
         """The whole text of the window, for the next turn."""
@@ -2931,6 +2987,7 @@ class Brain:
             can_open=self.cfg.can_open,
             files=self.files is not None,
             folders=self.folders is not None,
+            captures=self.captures is not None,
             reads=self.reader is not None,
             processes=self.processes is not None,
             names=self.names_controls(),
@@ -4131,6 +4188,10 @@ class Brain:
                 self._done_summary = None
                 await self._settle()
                 continue
+            if self._gave_up is not None:
+                result.status, result.summary = "failed", self._gave_up
+                self._log("failed", turn=turn)
+                break
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.

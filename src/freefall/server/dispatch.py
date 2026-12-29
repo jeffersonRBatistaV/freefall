@@ -797,9 +797,11 @@ class SessionBrain(Brain):
             await self.executor.s.label(f"Writing {cmd.args['name'][:60]}")
         if cmd.verb in ("folder", "rename") and not self.refuses(cmd):
             await self.executor.s.label("Sorting files")
+        if cmd.verb == "capture" and not self.refuses(cmd):
+            await self.executor.s.label(f"Saving a picture: {cmd.args['name'][:40]}")
         if cmd.verb == "repeat" and not self.refuses(cmd):
             await self.executor.s.label(f"{cmd.args['name'][:40]}: {cmd.args['values'][0][:40]}")
-        if cmd.verb in ("point", "file", "folder", "rename", "process", "repeat", "watch", "named") or self.refuses(cmd) or self.opens_made_file(cmd):
+        if cmd.verb in ("point", "file", "folder", "rename", "process", "repeat", "watch", "named", "capture", "failed") or self.refuses(cmd) or self.opens_made_file(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
             # Guide mode refuses acting lines before they get a command id.

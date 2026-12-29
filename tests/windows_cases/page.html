@@ -65,6 +65,10 @@ const PAGES = {
   ajuste() {
     show('<h1>Ajustes</h1>' + ["Cuenta", "Privacidad", "Notificaciones", "Aspecto"].map((x) => `<button>${x}</button>`).join(""));
   },
+  apartados() {
+    const go = (x) => { (s.seen ||= []).push(x); setTimeout(() => show(["Todo", "Tareas", "Crear"].map((y) => `<button id="${y}">${y}</button>`).join("") + `<h1>Apartado ${x}</h1><p>${(x + " ").repeat(80)}</p>`, { Todo: () => go("Todo"), Tareas: () => go("Tareas"), Crear: () => go("Crear") }), 250); };
+    go("Inicio");
+  },
   mensaje() {
     const who = ["Marta", "Grupo de trabajo", "Mamá"];
     show("<h1>Mensajes</h1><nav>" + who.map((w, i) => `<button id="w${i}">${w}</button>`).join("") + "</nav>", Object.fromEntries(who.map((w, i) => ["w" + i, () => {

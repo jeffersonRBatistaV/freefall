@@ -23,6 +23,7 @@ ADDRESS = re.compile(r'open\s+"?(https?://|www\.)', re.I)
 IN_BROWSER = re.compile(r'(open\s+"[^"]+")\s+(?:in|on|with|en|con)\s+.{3,40}$', re.I)
 WAIT_FOR = re.compile(r'wait\s+(?:for\s+|until\s+)?(".+")$', re.I)
 WAIT = re.compile(r"wait\s+(\d{1,6})(?:\s*ms)?$", re.I)
+CAPTURE = re.compile(r"capture\b", re.I)
 PRESSES = re.compile(r"(press|click|double|tap)\b", re.I)
 MAX_LINES = 60
 APPEAR_S = 1.5  # a control a line names may still be on its way
@@ -179,6 +180,12 @@ class Steps:
                     await self.send(batch)
                     self.see = self.see or bool(PICTURE.match(line))
                     self.ran += 1
+                    continue
+                if CAPTURE.match(line):  # of what the lines before it brought
+                    self.check(line)
+                    await self.send(batch)
+                    await self.settle()
+                    await self.send([line])
                     continue
                 special = LOOK.match(line) or WAIT_FOR.match(line) or WAIT.match(line) or NAMED.match(line)
                 if not special:

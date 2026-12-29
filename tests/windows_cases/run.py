@@ -253,6 +253,24 @@ CASES = {
     ),
 }
 
+CASES["apartados"] = (  # a picture of each part, each of its own part
+    "toma captura de todos los apartados",
+    [
+        f'open "{SITE}apartados"\npress "Todo"\ncapture "Todo"\npress "Tareas"\ncapture "Tareas"\npress "Crear"\ncapture "Crear"',
+        'done "Guardadas"',
+    ],
+    "background",
+    0,
+    lambda s, files: s["seen"] == ["Inicio", "Todo", "Tareas", "Crear"] and three_pictures(),
+)
+CASES["no_se_puede"] = (  # a task that did not come out never ends as done
+    "exporta el informe",
+    [f'open "{SITE}apartados"', 'failed "No hay ningún informe que exportar"'],
+    "background",
+    0,
+    lambda s, files: True,
+)
+
 # The same, with the controls of the screens to come called by name in one turn.
 for _name, _script in {
     "correo": [
@@ -526,6 +544,17 @@ def program(name: str, box: Path) -> tuple[Path, str]:
     return box / f"{own}.exe", made.stdout if made.returncode else ""
 
 
+def three_pictures() -> bool:
+    from PIL import Image
+
+    found = sorted((here["box"] / "carpetas" / "Pictures" / "Freefall").glob("*/*.png"))
+    looks = [Image.open(p).convert("RGB") for p in found]
+    return [p.name for p in found] == ["Crear.png", "Tareas.png", "Todo.png"] and all(300 < i.width < 1700 for i in looks) and len({i.tobytes() for i in looks}) == 3
+
+
+here: dict = {}
+
+
 def one(name: str) -> tuple[bool, str]:
     global state, turns, waited
     request, script, mode, sends, right = CASES[name]
@@ -533,8 +562,10 @@ def one(name: str) -> tuple[bool, str]:
     watched.update(on=False, inbox=None)
     asked.clear()
     box = Path(tempfile.mkdtemp(prefix="freefall-case-"))
+    here["box"] = box
     downloads = box / "carpetas" / "Downloads"
     downloads.mkdir(parents=True)
+    (box / "carpetas" / "Pictures").mkdir()
     for f in ("factura.pdf", "recibo.pdf", "playa.jpg", "perro.jpg", "notas.txt"):
         (downloads / f).write_text(f)
     settings = box / "appdata" / "Freefall" / "settings.json"
@@ -627,7 +658,7 @@ def one(name: str) -> tuple[bool, str]:
             fine = bool(right(state, files))
         except KeyError:
             fine = False
-        ok = how == "done" and fine and not turns
+        ok = how == ("stopped" if name == "no_se_puede" else "done") and fine and not turns
         ok = ok and all(e.get("auto") for e in announced) and (sends is None or len(announced) == sends)
         if name == "archivos":  # told while it works, with Undo even if stopped
             told = [e["label"] for e in got if e["kind"] == "label"]

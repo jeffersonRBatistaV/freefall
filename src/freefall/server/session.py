@@ -243,6 +243,8 @@ def failure_message(result) -> str:
         # text the model typed: never echoed to the overlay, History or log.
         # Its stuck_reason is plain words with no typed text.
         text = "Stopped: " + (getattr(result, "stuck_reason", "") or "the same actions kept repeating without progress")
+    elif result.status == "failed":  # its own words, as those of a done
+        text = "Not completed: " + " ".join(redact(result.summary).split())
     elif result.status == "stopped":
         text = "Task stopped" + (f": {result.summary}" if result.summary and result.summary != "stopped" else "")
     else:
@@ -406,6 +408,7 @@ class Session:
         self.memory = ""
         # Skills, preferences and "always allow" (learned.py), if the app gave a folder.
         self.learned = learned.Learned(cfg.learn_dir) if getattr(cfg, "learn_dir", "").strip() else None
+        self.captures = None  # folders.Captures of the MCP clients
         self.lessons = set()  # skills being written, after their task ended
         self.always = set()  # confirmations answered "always allow"
         self.asking = {}  # confirmations waiting: id -> only "confirm" says yes
@@ -1122,6 +1125,19 @@ class Session:
         before = [asked for asked, _, user in self.history[-3:] if user]
         return Folders(self.cfg.folders_home, Path(self.cfg.files_dir), lambda: "\n".join([*before, text, *b.steers]))
 
+    def pictures(self, planning):
+        """Where `capture` keeps pictures. Each task has its folder; the calls
+        of an MCP client share one until it rests a while."""
+        if not self.cfg.folders_home or self.mode not in ("background", "drive"):
+            return None
+        from ..folders import Captures
+
+        if planning:
+            return Captures(self.cfg.folders_home, one_app=lambda: self.private_capture)
+        if self.captures is None:
+            self.captures = Captures(self.cfg.folders_home, one_app=lambda: self.private_capture)
+        return self.captures
+
     def native_pointer(self, spec):
         """The planner's own model, when it is one that points better than it
         writes coordinates. It gets the frames the planner already gets."""
@@ -1167,6 +1183,7 @@ class Session:
             printer=lambda _: None,
             pointer=None if guide else self.pointer() or self.native_pointer(provider or cfg.provider),  # the pointer lane clicks: never in Guide
             files=self.file_maker(self.thinker_spec(provider) or provider or cfg.provider) if planning and not guide else None,
+            captures=None if guide else self.pictures(planning),
             reader=self.window_text if planning and not guide and "ax.text" in self.capabilities else None,
             thinker=self.thinker(provider) if planning and not guide else None,
             watcher=self.user_clicks if planning and not guide and "ax.clicks" in self.capabilities else None,
@@ -2202,6 +2219,9 @@ class Session:
 
                 async def do():
                     await self.fresh()
+                    if not await self.ring.wait_first(3):
+                        app = self.target_app or "the app chosen in Freefall"
+                        raise ValueError(f"no window to look at yet: {app} is closed, minimized or on another desktop. Ask the user to open it")
                     b, given = self.brain(), self.given(args.get("caller"))
                     steps = Steps(b, given)
                     if given.get("table") is None:
