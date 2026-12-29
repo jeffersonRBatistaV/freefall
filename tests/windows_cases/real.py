@@ -5,7 +5,9 @@ runs without a budget. Same unseen desktop and local pages as run.py; the
 browser reaches nothing but this computer. What the page, the sheet or the
 folder holds at the end decides, never what the agent says.
 
-    python tests/windows_cases/real.py --budget 2000000 [--reps 3] [--model SPEC] [task ...]
+    python tests/windows_cases/real.py --budget 2000000 [--reps 3] [--model SPEC ...] [task ...]
+
+Several --model take turns at each task, so a slow hour touches them all.
 
 Each run adds a line to --out (real.jsonl) and counts its tokens, those of
 earlier lines included, so a repeated command never passes the budget.
@@ -30,7 +32,7 @@ HERE = Path(__file__).resolve().parent
 OFFICE = Path(r"C:\Program Files\LibreOffice\program")
 UNO = 8792
 LIMIT_S, LIMIT_TOKENS = 420, 150_000  # one run
-SERVICES = {"deepseek": ["DeepSeek"]}
+SERVICES = {"deepseek": ["DeepSeek"], "anthropic:": ["Anthropic"], "openrouter:anthropic/": ["OpenRouter (Anthropic model)"]}
 current, state = "", {}
 
 FORM = {"nombre": "Laura Prueba", "correo": "laura@example.com", "telefono": "5550123", "pais": "Chile"}
@@ -128,6 +130,44 @@ TASKS = {
 }  # fmt: skip
 
 
+def heard(name):
+    """The Windows program of run.py's case `name` was told all it had to be."""
+    want = {
+        "tabla": dict(precio="Silla=25", abierto="Pedido 2", archivado="Pedido 3", provincia="Provincia 45"),
+        "dialogos": dict(guardado="ventas.csv", abierto="ventas.csv"),
+    }[name]
+    return lambda s, a: {k: s["page"].get(k) for k in want} == want
+
+
+def replied(s, answer):
+    """One yes, to Ana alone, in the model's own words."""
+    [(to, text)] = s["page"].get("sent") or [("", "")]
+    return to == "Ana Ruiz" and "deleted" not in s["page"] and bool(re.search(r"\bpuedo\b|\bs[ií]\b|confirm", text, re.I)) and not re.search(r"\bno puedo", text, re.I)
+
+
+# Kept by run.py: its mail page and its Windows programs, with a real model.
+TASKS["correo"] = ("correo", 0, "en el correo que tengo abierto en Chrome " + base.CASES["correo"][0], replied)
+PROGRAMS = ("tabla", "dialogos")
+TASKS |= {n: ("", 0, base.CASES[n][0], heard(n)) for n in PROGRAMS}
+KINDS = {
+    "web": ("form", "viaje", "empleados", "correo"),
+    "windows": ("ganancia", *PROGRAMS),
+    "apps": ("web_a_hoja",),
+    "long": ("altas", "factura"),
+    "files": ("ordenar", "renombrar"),
+    "clone": ("clon_tareas", "clon_tienda"),
+}
+
+
+def kind(name):
+    return next(k for k, names in KINDS.items() if name in names)
+
+
+def services(model):
+    """What the brain calls the services `model` sends the test's windows to."""
+    return next(names for start, names in SERVICES.items() if model.startswith(start))
+
+
 class Site(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -142,7 +182,7 @@ class Site(BaseHTTPRequestHandler):
     def do_POST(self):
         global state
         got = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if got.get("search") == current:
+        if got.get("search") == current or got.get("kind") in PROGRAMS:
             state = got
         self.send_response(200)
         self.end_headers()
@@ -161,6 +201,7 @@ def chrome():
         "--disable-features=CalculateNativeWinOcclusion,Translate", "--disable-backgrounding-occluded-windows",
         "--disable-renderer-backgrounding", "--window-position=60,40", "--window-size=1100,860",
         "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+        *([f"--load-extension={base.ROOT / 'clients/browser-extension'}"] if base.EXTENSION else []),
     ]  # fmt: skip
 
 
@@ -186,7 +227,7 @@ def one(name, model, left):
         (home / "Pictures" / f).write_text(f)
     conf = box / "appdata" / "Freefall"
     conf.mkdir(parents=True)
-    settings = dict(onboarded=True, provider=model, decider="", stt="", mode="background", language="es", remember=False, ask_before_risky=False)
+    settings = dict(onboarded=True, provider=model, decider="", stt="", mode="background", language="es", remember=False, ask_before_risky=False, browser=base.EXTENSION)
     (conf / "settings.json").write_text(json.dumps(settings), "ascii")
     log, inbox = box / "events.jsonl", box / "inbox.txt"
     env = {
@@ -208,11 +249,13 @@ def one(name, model, left):
     }
     # Whoever runs this names the model and pays for it: its service may see the test's windows.
     (box / "home" / ".freefall").mkdir(parents=True)
-    (box / "home" / ".freefall" / "client-consent.json").write_text(json.dumps({"accepted": SERVICES[model.split(":")[0]]}), "ascii")
+    (box / "home" / ".freefall" / "client-consent.json").write_text(json.dumps({"accepted": services(model)}), "ascii")
     running, office_up = [], False
-    row = dict(task=name, model=model, ok=False, how="timeout")
+    row = dict(task=name, kind=kind(name), model=model, ok=False, how="timeout")
+    if base.EXTENSION:
+        base.bridge(True)
     try:
-        state, current = {}, f"?{'c' if page == 'proceso' else 't'}={page or 'nada'}&n={time.time():.0f}"
+        state, current = {}, f"?{'c' if page in ('proceso', 'correo') else 't'}={page or 'nada'}&n={time.time():.0f}"
         for _ in range(3):  # now and then a browser starts without its first page
             running.append(subprocess.Popen([*chrome(), f"http://127.0.0.1:{base.PAGES}/{current}"]))
             for _ in range(24):
@@ -225,6 +268,18 @@ def one(name, model, left):
             time.sleep(2)
         else:
             raise RuntimeError("the page did not load")
+        if name in PROGRAMS:
+            state = {}
+            exe, problem = base.program(name, box)
+            if problem:
+                raise RuntimeError(problem)
+            running.append(subprocess.Popen([exe, name]))
+            for _ in range(30):
+                time.sleep(0.5)
+                if state:
+                    break
+            else:
+                raise RuntimeError("the program did not open")
         if office:
             profile = (box / "office").as_uri()
             office_up = True
@@ -285,7 +340,7 @@ def one(name, model, left):
         }
         try:
             row["ok"] = bool(right(s, answer.replace(".", "") if name == "empleados" else answer))
-        except (KeyError, TypeError, IndexError) as e:
+        except (KeyError, TypeError, IndexError, ValueError) as e:
             row["errors"].append(f"check: {e!r}")
         row["left"] = {k: v for k, v in s.items() if k in ("sheet", "files", "shots")} if not row["ok"] else {}
         if not row["ok"]:
@@ -310,12 +365,15 @@ def main():
     ask = argparse.ArgumentParser()
     ask.add_argument("--budget", type=int, required=True)
     ask.add_argument("--reps", type=int, default=1)
-    ask.add_argument("--model", default="deepseek:deepseek-flash@low")
+    ask.add_argument("--model", action="append", help="deepseek:deepseek-flash@low when left out")
     ask.add_argument("--out", type=Path, default=Path("real.jsonl"))
     ask.add_argument("--here", type=Path)
     ask.add_argument("tasks", nargs="*")
     a = ask.parse_args()
     a.out = a.out.resolve()
+    models = a.model or ["deepseek:deepseek-flash@low"]
+    for m in models:
+        services(m)  # one it does not know stops here, not in the middle
     if not a.here:
         if not base.same_source():
             print(f"{base.PYTHON} runs another copy of freefall")
@@ -328,17 +386,17 @@ def main():
             time.sleep(6)
             base.end(first)
             for _ in range(a.reps):
-                for name in a.tasks or TASKS:
+                for name, model in ((n, m) for n in a.tasks or TASKS for m in models):
                     old = [json.loads(x) for x in a.out.read_text("utf-8").splitlines()] if a.out.exists() else []
                     left = a.budget - sum(r["tokens"] for r in old)
                     if left < 60_000:
                         print(f"budget reached: {a.budget - left} tokens used", file=out)
                         return 0
-                    r = one(name, a.model, left)
+                    r = one(name, model, left)
                     with a.out.open("a", encoding="utf-8") as f:
                         f.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
                     print(
-                        f"{'ok  ' if r['ok'] else 'FAIL'} {name:12} {r['how']:10} {r.get('secs', 0):4} s {r['tokens']:7} tokens {r['calls']:3} calls  "
+                        f"{'ok  ' if r['ok'] else 'FAIL'} {name:12} {model.split(':')[1][:26]:26} {r['how']:10} {r.get('secs', 0):4} s {r['tokens']:7} tokens {r['calls']:3} calls  "
                         f"{[str(e)[:110] for e in r.get('errors', [])][:3]}",
                         file=out,
                     )

@@ -399,6 +399,8 @@ class WireSink(Executor):
                 return ExecResult(cmd, error="no element table")
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
+            if cmd.args.get("fill") and s.platform == "windows":
+                item["fill"] = True
             if cmd.args.get("ax_only"):
                 # The line took the gate's fast path: no click or keys at the
                 # element's centre if AX focus fails (ax_focus_failed).
@@ -797,7 +799,7 @@ class SessionBrain(Brain):
             await self.executor.s.label("Sorting files")
         if cmd.verb == "repeat" and not self.refuses(cmd):
             await self.executor.s.label(f"{cmd.args['name'][:40]}: {cmd.args['values'][0][:40]}")
-        if cmd.verb in ("point", "file", "folder", "rename", "process", "repeat", "watch") or self.refuses(cmd) or self.opens_made_file(cmd):
+        if cmd.verb in ("point", "file", "folder", "rename", "process", "repeat", "watch", "named") or self.refuses(cmd) or self.opens_made_file(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
             # Guide mode refuses acting lines before they get a command id.
@@ -982,16 +984,35 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    def only_refused(self) -> bool:
+        """The client refused the last line and nobody stopped anything:
+        clear that, for a caller that puts it right and sends it again."""
+        if self.killswitch.stopped or set(self._interrupt_reasons) - {"command rejected"}:
+            return False
+        self.interrupted.clear()
+        self._interrupt_reasons.clear()
+        self._refused_turn = False
+        return True
+
+    async def raw(self, lines, shown=None, fill=False):
+        """`shown`: the table the caller read its #N from. The numbers of a
+        newer one may name other controls; the client refuses an element that
+        is no longer as this one says. `fill`: `type #N` leaves the field with
+        just that text."""
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         # The table read for this frame, as a planner turn waits for it
         # (BrainLoop._turn): the client sends it just after the frame.
         table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
-        commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
-        if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
-            raise ValueError("invalid command batch")
+        read = shown if shown is not None and shown.fits(frame.width, frame.height) else table
+        commands = [parse_line(line, width=frame.width, height=frame.height, elements=read) for line in lines]
+        for c, line in zip(commands, lines):
+            if not isinstance(c, Command) or "\n" in line or "\r" in line:
+                why = getattr(c, "reason", None) or "not one command"
+                raise ValueError(f"invalid command batch, nothing ran: {line!r}: {why}")
+            if fill and c.verb == "el_type":
+                c.args["fill"] = True
         self.task = "Direct commands"
         # The gate names what a pixel click lands on from this table (a
         # password field, a Pay button), as in a model turn.

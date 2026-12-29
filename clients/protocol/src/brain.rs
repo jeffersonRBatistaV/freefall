@@ -254,6 +254,9 @@ pub struct AxElement {
     /// of the app ("menu", "popover", "sheet" or "dialog"); listed first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
+    /// Scrolled out of view in a web page; its lines work all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off: Option<bool>,
     pub x: i64,
     pub y: i64,
     pub w: i64,

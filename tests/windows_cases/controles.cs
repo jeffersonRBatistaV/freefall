@@ -10,9 +10,12 @@ using C = System.Windows.Controls;
 static class Controles {
     static string kind;
     static readonly SortedDictionary<string, string> heard = new SortedDictionary<string, string>();
+    // Says what was just done, as a program does: without it a model does it again.
+    static WF.Label said;
     static string Q(string s) { return "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\""; }
     static void Tell(string k = null, string v = null) {
         if (k != null) heard[k] = v;
+        if (k != null && said != null) said.Text = "Hecho: " + k + " " + v;
         var all = new List<string> { "\"kind\":" + Q(kind) };
         foreach (var p in heard) all.Add(Q(p.Key) + ":" + Q(p.Value));
         using (var w = new WebClient { Encoding = System.Text.Encoding.UTF8 }) w.UploadString("http://127.0.0.1:8791/", "{" + string.Join(",", all) + "}");
@@ -70,6 +73,7 @@ static class Controles {
         abrir.Click += (s, e) => { using (var d = new WF.OpenFileDialog { InitialDirectory = box, RestoreDirectory = true })
             if (d.ShowDialog(f) == WF.DialogResult.OK) Tell("abierto", System.IO.Path.GetFileName(d.FileName)); };
         f.Controls.Add(guardar); f.Controls.Add(abrir);
+        said = new WF.Label { Left = 20, Top = 480, Width = 600 }; f.Controls.Add(said);
         f.Shown += (s, e) => Tell();
         WF.Application.Run(f);
     }
@@ -94,6 +98,7 @@ static class Controles {
         for (var i = 1; i <= 60; i++) larga.Items.Add("Provincia " + i);
         larga.SelectedIndexChanged += (s, e) => Tell("provincia", larga.Text);
         f.Controls.AddRange(new WF.Control[] { t, filas, larga });
+        said = new WF.Label { Left = 20, Top = 480, Width = 600 }; f.Controls.Add(said);
         f.Shown += (s, e) => Tell();
         WF.Application.Run(f);
     }

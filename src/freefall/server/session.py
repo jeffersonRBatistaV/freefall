@@ -55,6 +55,7 @@ from ..tasks.routines import Recording
 from ..thinker import Thinker, spec_for
 from ..elements import ElementStore, parse_table
 from ..types import Frame
+from .steps import FEW, Steps
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import permits, routines
 
@@ -385,6 +386,7 @@ class Session:
         self.frame_guard = None  # optional per-frame privacy check (privacy.FrameGuard)
         self.ax_windows = []  # target window rects from the last ax.result, frame px
         self.ax_frame = None  # [w, h] of the frame those rects belong to
+        self.shown: dict[str, dict] = {}  # what each MCP caller was last given
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         # Acting modes: earlier tasks and how they ended, oldest first, so
         # "make it bigger" or "go back to the game" means something. Part of
@@ -1495,6 +1497,17 @@ class Session:
             return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
         return "held: waiting for a fresh frame after the app resumed sending the screen"
 
+    def given(self, caller: str | None) -> dict:
+        """What an MCP caller was last shown, so that its #N mean that and it
+        is told only what changed. An unknown one is told everything."""
+        if not caller:
+            return {}
+        got = self.shown.pop(caller, {})
+        self.shown[caller] = got
+        while len(self.shown) > 8:
+            del self.shown[next(iter(self.shown))]
+        return got
+
     async def fresh(self, *, allow_held=False):
         while True:
             if self.frames_held is not None:
@@ -2111,7 +2124,7 @@ class Session:
     async def call(self, op, **args):
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
-        if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
+        if self.local and op in ("observe", "run_task", "act", "do", "decide") and not self.capture:
             from ..capture.backends import make_backend
             from ..capture.capturer import Capturer
             from ..capture.displays import pick_display
@@ -2127,9 +2140,9 @@ class Session:
                 jpeg_quality=self.cfg.jpeg_quality,
                 gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
             ).start()
-        if self.local and op in ("act", "decide") and not await self.ring.wait_first():
+        if self.local and op in ("act", "do", "decide") and not await self.ring.wait_first():
             raise ValueError("no screen frame")
-        if op in ("act", "observe", "decide") and self.frames_held is not None:
+        if op in ("act", "do", "observe", "decide") and self.frames_held is not None:
             # MCP: the newest frame may be stale, so nothing is shown, judged or acted on.
             raise ValueError(self.held_message())
         match op:
@@ -2138,9 +2151,12 @@ class Session:
                     raise ValueError("no screen frame")
                 await self.fresh()
                 f = self.ring.newest()
+                table = await self.elements.wait_for(f.seq, f.width, f.height) if self.element_tables else None
+                self.given(args.get("caller")).update(table=table, rows=([], set()))  # what #N in its next lines means
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,
+                    elements=table.lines() if table else [],
                     label=self.status,
                     mode=self.mode,
                     tasks=await self.call("tasks"),
@@ -2176,15 +2192,27 @@ class Session:
                             log(f"refused run_task: {exc}")
                             raise
                 return await self.start(**args, user=False)  # an MCP client, not the user
-            case "act":
+            case "act" | "do":
                 self.idle()
                 self.validate_mode(self.mode)
 
                 async def act():
                     await self.fresh()
-                    return await self.brain().raw(args["lines"])
+                    return await self.brain().raw(args["lines"], shown=self.given(args.get("caller")).get("table"))
 
-                self.job = asyncio.create_task(act())
+                async def do():
+                    await self.fresh()
+                    b, given = self.brain(), self.given(args.get("caller"))
+                    steps = Steps(b, given)
+                    if given.get("table") is None:
+                        given["table"] = await steps.table()
+                    if args["lines"]:
+                        await steps.run(args["lines"])
+                    table = await steps.look("On screen:", whole=not args["lines"])
+                    see = steps.see or table is None or len(table) < FEW
+                    return dict(said="\n".join(steps.said), jpeg=self.ring.newest().b64() if see else None)
+
+                self.job = asyncio.create_task(do() if op == "do" else act())
                 try:
                     return await self.job
                 except asyncio.CancelledError:

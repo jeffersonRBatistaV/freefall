@@ -28,11 +28,13 @@ from ..capture.ring import shows_after
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
+    COORD_VERBS,
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
     MAX_STROKE_POINTS,
     MAX_STROKES_PER_TURN,
     MUTATING,
+    NAMED,
     NORM1000,
     Command,
     LineParser,
@@ -145,6 +147,7 @@ COMMITS = re.compile(
     r"send|submit|save|confirm|book|buy|pay|publish|post|register|create|place|finish|issue)\b", re.I
 )
 WATCH_S = 900.0  # for the user to show one row
+NAMED_S = 4.0  # for a control a line names to show up
 ROW_STEP_S = 6.0  # for the control of a step to show up
 MAX_NOTES = 200  # of the task, read for the prompt (prompt.kept_notes picks)
 SAME_SCREEN_TURNS = 3
@@ -673,6 +676,7 @@ class Brain:
         self._replaying = False
         self._offered: list = [None]  # processes noticed, not taught
         self._lost = -1  # the turn in which a row did not find where to begin
+        self._steps = None  # finds the controls this turn's lines name; None until one does
         self._rows: set[tuple] = set()  # sent in this run: never twice
         # thinker.Thinker for long tasks; None = the planner works alone.
         self.thinker = thinker
@@ -1723,6 +1727,9 @@ class Brain:
             self.confirmed.append(f"{cmd.as_written} (skipped: {self._missed} did not get there)")
             self._finish_timing(timing)
             return
+        if self._steps is not None and self._missed and cmd.verb in ("named", "done"):
+            self._end_line(cmd, timing, cmd.as_written, f"skipped: {self._missed} did not run")
+            return
         if self._stopping():
             self._not_run(cmd)
             self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
@@ -1797,6 +1804,11 @@ class Brain:
             if assessment is not None:
                 assessment.cancel()  # each step of a row is gated on its own
             await (self._process(cmd, timing) if cmd.verb == "process" else self._repeat(cmd, timing, frame))
+            return
+        if cmd.verb == "named":
+            if assessment is not None:
+                assessment.cancel()  # the line it becomes is gated on its own
+            await self._by_name(cmd, timing, frame)
             return
         if cmd.verb in ("folder", "rename"):
             if assessment is not None:
@@ -2350,6 +2362,53 @@ class Brain:
             await self.ring.wait_for(lambda g, seq=f.seq if f else 0: g.seq > seq, 0.5)
         return None, None
 
+    async def _by_name(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
+        """`press "Reply"`: the control of that name on the screen as it is by
+        now, so a turn may go on to what its own lines bring up. It runs as the
+        line with that control's number, through the same gate."""
+        from ..server.steps import Bad, Steps
+
+        timing.extra["verdict"] = "allow"
+        s = self._steps
+        if s is None:
+            s = self._steps = Steps(self, {"table": self.table})
+            s.patience = NAMED_S
+            s.before = self.table.page() if self.table else frozenset()
+        s.last = self._turn_cmds[-1].as_written if self._turn_cmds else ""
+        try:
+            if s.last and not s.last.startswith("type "):
+                await s.settle()  # a "Next" of the page before is another one
+            line = await s.by_name(NAMED.match(cmd.raw))
+        except Bad as exc:
+            if not self._stopping():
+                self._missed = cmd.as_written
+            self._end_line(cmd, timing, cmd.as_written, "error: not found", f"{cmd.as_written} did not run: {exc}. The lines after it did not run either.")
+            return
+        t = await self._now_line(line, timing, frame, s.seen.get("table"), fill=True)
+        if t is None or t.extra.get("error") or t.extra.get("verdict") == "deny" and not t.extra.get("repeat_skipped"):
+            self._missed = cmd.as_written
+        else:
+            self._turn_mutated = True
+        self._finish_timing(timing)
+
+    async def _now_line(self, line: str, timing: ActionTiming, frame: Frame, table, fill: bool = False) -> ActionTiming | None:
+        """Run a line on the screen as it is, not as the turn began; None: it does not parse."""
+        f = self.ring.newest() or frame
+        sub = parse_line(line, width=f.width, height=f.height, elements=table)
+        if not isinstance(sub, Command):
+            return None
+        if fill and sub.verb == "el_type":
+            sub.args["fill"] = True
+        now = self.clock.now()
+        t = ActionTiming(timing.turn, timing.index, line, f.t, now, now, now, now)
+        kept, self.table = self.table, table or self.table
+        self._plan_app = await self.front_bundle()
+        try:
+            await self._dispatch(sub, t, f)
+        finally:
+            self.table = kept
+        return t
+
     async def _row_line(self, line: str, timing: ActionTiming, frame: Frame, table, focus: str = "") -> bool:
         if focus and not await self._row_line(focus, timing, frame, table):
             return False
@@ -2874,6 +2933,7 @@ class Brain:
             folders=self.folders is not None,
             reads=self.reader is not None,
             processes=self.processes is not None,
+            names=self.names_controls(),
             watches=self.watcher is not None,
             draw=self.cfg.draw,
             drawing=may_draw(self.task, self.cfg.language),
@@ -2895,7 +2955,9 @@ class Brain:
         )
 
         steers = self._steers
-        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
+        parser = LineParser(
+            width=frame.width, height=frame.height, space=self.space, elements=table if table else None, names=self.names_controls()
+        )
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
@@ -2911,6 +2973,21 @@ class Brain:
                 if self._steers != steers:
                     self._not_run(cmd)  # planned before the user changed direction
                     assessment.cancel()
+                    continue
+                if self._steps is not None and not self._missed and cmd.verb in ("press", "type", "hold") and cmd.args.get("key") != "mouse":
+                    # Keys go to what the named lines before left ready: they
+                    # are judged on that screen, not on the one this turn saw.
+                    assessment.cancel()
+                    self._focus_at.pop(id(cmd), None)
+                    await self._steps.settle()
+                    ran = await self._now_line(cmd.raw, timing, frame, await self._steps.table())
+                    timing.extra.update(ran.extra if ran else {"skipped": "missed"})
+                    continue
+                if self._steps is not None and not self._missed and cmd.verb in COORD_VERBS and "x" in cmd.args:
+                    # A place on a picture taken before those lines ran.
+                    assessment.cancel()
+                    self._missed = cmd.as_written
+                    self._end_line(cmd, timing, cmd.as_written, "error: not run", f"{cmd.as_written} did not run: its place was read on the screen before your named lines changed it.")
                     continue
                 await self._dispatch(cmd, timing, frame, assessment, plan)
                 if self.killswitch.stopped or timing.extra.get("skipped"):
@@ -2977,8 +3054,11 @@ class Brain:
                 )
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
-                plan = self._plan(p)
-                assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
+                if p.verb == "named":  # judged as the line it becomes
+                    plan, assessment = {}, asyncio.create_task(asyncio.sleep(0))
+                else:
+                    plan = self._plan(p)
+                    assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment, plan))
                 if p.verb == "done":
@@ -3105,6 +3185,11 @@ class Brain:
         # fill in clocks, and the loop waits for the screen to react itself.
         # The dispatcher may have stopped after the provider's last chunk.
         return n_cmds, stopped or self.killswitch.stopped
+
+    def names_controls(self) -> bool:
+        """Lines may name a control: `press "Reply"`. Only the Windows client
+        empties a field before it writes there (`fill`)."""
+        return self.cfg.platform == "windows" and self.elements is not None and not self.cfg.guide and not self.cfg.dry_run
 
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
@@ -3950,7 +4035,7 @@ class Brain:
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0
-            self._missed = ""
+            self._missed, self._steps = "", None
             # _turn hands these to the model and clears them; a turn planned
             # again after a model blip gets them back.
             feedback_before, images_before = list(self.feedback), list(self.extra_images)

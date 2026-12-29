@@ -73,6 +73,14 @@ VERBS = {
     "repeat",
     "watch",
 } | INK_VERBS
+QUOTED = r'"(?:[^"\\]|\\.)*"'
+# A control by what it is called, also one that is not on screen yet:
+# press "Save", press button "Save", type "Name" "Laura", focus field "Name"
+NAMED = re.compile(
+    rf"(press|click|focus)\s+(?:([a-z]+)\s+)?({QUOTED})()$"
+    rf"|(type)\s+(?:([a-z]+)\s+)?({QUOTED})\s*[:=]?\s*({QUOTED})$",
+    re.I,
+)
 VERB_ALIASES = {
     "doubleclick": "double",
     "double_click": "double",
@@ -695,6 +703,7 @@ class LineParser:
     prose: list[str] = field(default_factory=list)
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
+    names: bool = False  # controls may be written by name (`named`, found when the line runs)
 
     def __post_init__(self) -> None:
         if self.space not in COORDINATE_SPACES:
@@ -727,6 +736,9 @@ class LineParser:
             if not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS:
                 return []
             line = rest
+        if self.names and NAMED.match(said := _clean(line)):
+            self.count += 1
+            return [Command("named", {}, said, self.count - 1)]
         if self.space == NORM1000:
             # Validate on the grid (0..1000 inclusive), then convert.
             p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)

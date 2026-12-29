@@ -239,6 +239,7 @@ press #N                  (press a button, link, checkbox, tab or menu item; on 
 type #N "text"            (focus field #N and type into it; the text is added after what the field already holds, so to replace a value write press ctrl+a, cmd+a on a Mac, on the line before; a cell, a number box and a drop-down take the new value alone, a date box takes 2026-03-15)
 focus #N                  (focus element #N)
 - Prefer these over coordinates whenever the element you need is in the list: they are faster and do not miss.
+- To choose from a drop-down (combobox) write type #N "option name" on the closed list, with no press before it: one line, and several lists fit in one turn. Press it only to see its options when you do not know them.
 - Elements marked (in open menu), (in open popover), (in open sheet) or (in open dialog) are on top and listed first. When one matches, use it: a control with the same name behind it may be covered.
 - Use coordinates only for things the list does not have. If an element command fails with stale_target, the app changed: use the next turn's list.
 """
@@ -345,6 +346,7 @@ def system_prompt(
     folders: bool = False,
     reads: bool = False,
     processes: bool = False,
+    names: bool = False,
     watches: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
@@ -397,6 +399,7 @@ def system_prompt(
         return prompt + el + seen + _language_hint(language)
     el = (ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
     prompt += READ_PROMPT if reads else ""
+    prompt += NAMES_PROMPT if names and elements else ""
     prompt += PROCESS_PROMPT if processes and elements else ""
     prompt += WATCH_PROMPT if watches and elements else ""
     prompt += FILES_PROMPT if files else ""
@@ -410,6 +413,15 @@ read                      (the WHOLE text of the window, what is scrolled out of
 read "Ana Ruiz"           (only the lines with that text)
 - To find, count, add up, compare or copy data always use read, never a zoomed screenshot, and do not scroll to read. A page with several pages of rows needs one read on each, after it has changed.
 - What you read stays in front of you for the rest of the task: never read or visit the same page twice, and do not copy it into notes. Many pages: press Next, wait and read in one turn. If it says nothing useful, the app does not tell its text: use the screenshot.
+"""
+NAMES_PROMPT = """
+Controls by name (available in this session):
+press "Reply"             type "Message" "Yes, I can."             type "Country" "Chile"   (type: the field then holds just this text; for a combobox, the option)
+- A name also works for a control that only appears after the lines before it. Each line waits for the app, so here a turn does NOT end when the screen changes, and the limit of 6 lines does not hold.
+- Every turn costs seconds: write in ONE turn the whole usual way to the end of the task, not only its first step. To answer a mail: press #N (the mail), press "Reply", type "Message" "...", press "Send". For pages of a list: press "Next", read, press "Next", read.
+- Trying costs nothing: a line whose control is not there does not run, nor do those after it, and you are told what is on screen. So go on with the likeliest name instead of stopping to look.
+- Use #N for what is in the list now and names for what comes later. A name is what the app itself shows, in the language of the app: in a Spanish one press "Responder", type "Mensaje" "...", press "Enviar", never "Reply".
+- Stop only where what you write next depends on something you have not read yet. Write done in the next turn, once you see the result.
 """
 PROCESS_PROMPT = """
 The same work for many rows (clients, orders, records, messages; available in this session):

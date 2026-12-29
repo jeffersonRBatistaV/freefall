@@ -338,6 +338,9 @@ pub struct AxElement {
     /// What it sits in on top of the app ("dialog"): the planner reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
+    /// `Some(true)`: scrolled out of view; its line works all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off: Option<bool>,
     pub x: i64,
     pub y: i64,
     pub w: i64,
@@ -444,6 +447,9 @@ pub struct WireCommand {
     /// types into a password field only with it (`secure_field` otherwise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed: Option<bool>,
+    /// With `type #N`: the field ends with just this text, not with it added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

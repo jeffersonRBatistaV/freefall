@@ -25,6 +25,7 @@ pub mod control {
     pub const TEXT: i32 = 50020;
     pub const TREE_ITEM: i32 = 50024;
     pub const CUSTOM: i32 = 50025;
+    pub const GROUP: i32 = 50026;
     pub const DATA_ITEM: i32 = 50029;
     pub const DOCUMENT: i32 = 50030;
     pub const SPLIT_BUTTON: i32 = 50031;
@@ -232,6 +233,8 @@ pub struct UiaElement {
     pub is_dialog: bool,
     /// UIA_WindowIsModalPropertyId.
     pub is_modal: bool,
+    /// A web page's, scrolled out of view: only the page itself acts on it.
+    pub off: bool,
     pub children: Vec<UiaElement>,
 }
 
@@ -266,6 +269,7 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
         }),
         rect: e.rect,
         dialog: !e.is_password && is_dialog(e),
+        off: e.off,
         children: if e.is_password || date_box(e).is_some() {
             Vec::new()
         } else {
@@ -301,9 +305,32 @@ pub fn frame_rect(screen: [f64; 4], region: [f64; 4], frame: [u32; 2]) -> [i64; 
     ]
 }
 
+/// The element with this handle.
+pub fn by_handle(e: &UiaElement, handle: usize) -> Option<&UiaElement> {
+    if e.handle == handle { Some(e) } else { e.children.iter().find_map(|c| by_handle(c, handle)) }
+}
+
 /// Whether the element with this handle is `e` or under it.
 pub fn holds(e: &UiaElement, handle: usize) -> bool {
     e.handle == handle || e.children.iter().any(|c| holds(c, handle))
+}
+
+/// The drop-down without a window of its own (a web page's) nearest around this
+/// option, when no other option in it has the same name.
+pub fn web_combo_around(root: &UiaElement, option: &UiaElement) -> Option<usize> {
+    fn named(e: &UiaElement, name: &str) -> usize {
+        usize::from(e.control_type == control::LIST_ITEM && e.name == name) + e.children.iter().map(|c| named(c, name)).sum::<usize>()
+    }
+    if !holds(root, option.handle) {
+        return None;
+    }
+    if let Some(inner) = root.children.iter().find(|c| holds(c, option.handle))
+        && inner.handle != option.handle
+        && let Some(found) = web_combo_around(inner, option)
+    {
+        return Some(found);
+    }
+    (root.control_type == control::COMBO_BOX && root.native_window == 0 && named(root, &option.name) == 1).then_some(root.handle)
 }
 
 /// The classic control of that class an item is in, and the item's place in it.
@@ -443,7 +470,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
             AxAction::Focus => true,
             // Press on a field plans to Focus (below): same refusal.
             AxAction::Press => matches!(role(e.control_type), "field" | "combobox" | "document"),
-            AxAction::Insert(_) | AxAction::Replace(_) => false,
+            AxAction::Insert(_) | AxAction::Replace(_) | AxAction::Fill(_) => false,
         };
         if wants_focus {
             return Err("background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode".into());
@@ -452,7 +479,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
     if e.is_password {
         return match action {
             AxAction::Focus | AxAction::Press => Ok(UiaAct::Focus),
-            AxAction::Insert(_) | AxAction::Replace(_) => Err("bad_command: secure text fields are never read or typed by element".into()),
+            AxAction::Insert(_) | AxAction::Replace(_) | AxAction::Fill(_) => Err("bad_command: secure text fields are never read or typed by element".into()),
         };
     }
     let p = e.patterns;
@@ -473,12 +500,13 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         AxAction::Insert(text) if p.value && e.control_type == control::COMBO_BOX => UiaAct::SetValue(text.clone()),
         // A cell takes a new value, as in a spreadsheet: 25 typed over 20 was 2025.
         AxAction::Insert(text) if p.value && e.control_type == control::DATA_ITEM => UiaAct::SetValue(text.clone()),
-        AxAction::Insert(text) if p.value => {
+        AxAction::Fill(text) if p.value && e.control_type != control::DOCUMENT => UiaAct::SetValue(text.clone()),
+        AxAction::Insert(text) | AxAction::Fill(text) if p.value => {
             let current = current.ok_or("bad_command: could not read the current field value")?;
             UiaAct::SetValue(format!("{current}{text}"))
         }
         AxAction::Replace(text) if p.value => UiaAct::SetValue(text.clone()),
-        AxAction::Insert(_) | AxAction::Replace(_) => return Err("bad_command: element takes no text".into()),
+        AxAction::Insert(_) | AxAction::Replace(_) | AxAction::Fill(_) => return Err("bad_command: element takes no text".into()),
     })
 }
 
@@ -497,6 +525,20 @@ mod tests {
         assert_eq!(act(&e), UiaAct::SetValue("b".into()), "a cell too");
         e.control_type = control::EDIT;
         assert_eq!(act(&e), UiaAct::SetValue("ab".into()), "a field gets more of it");
+    }
+
+    #[test]
+    fn an_option_is_tied_to_the_web_list_around_it() {
+        let el = |control_type, handle, name: &str, children| UiaElement { control_type, handle, name: name.into(), children, ..Default::default() };
+        let options = |second: &str| vec![el(control::LIST_ITEM, 3, "Lima", vec![]), el(control::LIST_ITEM, 4, second, vec![])];
+        let page = |second: &str| el(control::DOCUMENT, 1, "", vec![el(control::COMBO_BOX, 2, "Origen", options(second))]);
+        let lima = el(control::LIST_ITEM, 3, "Lima", vec![]);
+        assert_eq!(web_combo_around(&page("Quito"), &lima), Some(2));
+        assert_eq!(web_combo_around(&page("Lima"), &lima), None, "two with one name");
+        let mut native = page("Quito");
+        native.children[0].native_window = 9;
+        assert_eq!(web_combo_around(&native, &lima), None, "a classic one has its own way");
+        assert_eq!(web_combo_around(&el(control::DOCUMENT, 1, "", options("Quito")), &lima), None, "a list alone");
     }
 
     #[test]
@@ -777,6 +819,12 @@ mod tests {
         assert_eq!(plan_act(field, &replace, Some("old"), true).unwrap(), UiaAct::SetValue("new".into()));
         assert!(plan_act(pw, &replace, None, true).is_err());
         assert!(plan_act(pw, &AxAction::Insert("secret".into()), Some(""), false).is_err());
+        let fill = AxAction::Fill("new".into());
+        assert_eq!(plan_act(field, &fill, Some("old"), true).unwrap(), UiaAct::SetValue("new".into()));
+        let mut letter = field.clone();
+        letter.control_type = control::DOCUMENT;
+        assert_eq!(plan_act(&letter, &fill, Some("old "), true).unwrap(), UiaAct::SetValue("old new".into()));
+        assert!(plan_act(pw, &fill, Some(""), false).is_err());
         assert_eq!(plan_act(pw, &AxAction::Press, None, false).unwrap(), UiaAct::Focus);
         assert_eq!(plan_act(pw, &AxAction::Focus, None, false).unwrap(), UiaAct::Focus);
         // Background: every action on a password field would focus it and

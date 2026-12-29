@@ -344,6 +344,7 @@
         "ancestor": {"type": "string", "description": "For an element with no name: its nearest named ancestor (not a window)."},
         "dialog": {"type": "string", "description": "The title and text of the sheet, dialog or alert the element sits in."},
         "layer": {"type": "string", "enum": ["menu", "popover", "sheet", "dialog"], "description": "The open menu, popover, sheet or dialog the element sits in, on top of the app. Listed first."},
+        "off": {"type": "boolean", "description": "Scrolled out of view in a web page (its frame lies outside the picture); an element line on it works all the same. Listed last. Windows clients with the browser extension."},
         "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}
       },
       "examples": [{"n": 2, "role": "field", "placeholder": "Search", "enabled": false, "x": 10, "y": 20, "w": 200, "h": 24}]
@@ -429,6 +430,8 @@
                     "type": "boolean"},
         "confirmed": {"description": "The user said yes to this line (the brain asked first). A client refuses to type into a password field without it, with `secure_field` and nothing typed; the brain then asks and sends the line again with this flag.",
                       "type": "boolean"},
+        "fill": {"description": "Only with a `type #N` line: the field ends with just this text instead of having it added. A rich text or a document gets it at its end. Windows clients.",
+                 "type": "boolean"},
         "image": {"description": "Only with a `copy X Y W H` line: that region of frame `frame_seq`, cut by the brain, for the client to put on the clipboard.",
                   "type": "object", "required": ["png"], "additionalProperties": false,
                   "properties": {"png": {"type": "string", "description": "base64 PNG"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}}

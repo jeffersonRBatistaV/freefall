@@ -55,14 +55,14 @@ impl<S: Source> Accessibility for AtspiAx<S> {
             // through AT-SPI; the session types keys after the user's yes.
             return match action {
                 AxAction::Press | AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
-                AxAction::Insert(_) => Err("bad_command: a password field is never typed into by element".into()),
+                AxAction::Insert(_) | AxAction::Replace(_) | AxAction::Fill(_) => Err("bad_command: a password field is never typed into by element".into()),
             };
         }
         match action {
             AxAction::Press => self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press"),
             AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
             AxAction::Insert(text) => self.src.insert_text(&found, text).map(|_| "ax-insert"),
-            AxAction::Replace(_) => Err("bad_command: replacing a field's text is not supported here".into()),
+            AxAction::Replace(_) | AxAction::Fill(_) => Err("bad_command: replacing a field's text is not supported here".into()),
         }
     }
 }

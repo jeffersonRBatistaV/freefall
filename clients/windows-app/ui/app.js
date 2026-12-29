@@ -1050,6 +1050,7 @@ function renderSettings(tab = 0) {
   const waitSel = el("select", {}, [3, 5, 10].map((n) => el("option", { value: String(n) }, t("seconds", { n }))));
   waitSel.value = String(s.send_wait || 3);
   const askBox = el("input", { type: "checkbox", checked: s.ask_before_risky !== false });
+  const browserBox = el("input", { type: "checkbox", checked: !!s.browser });
   const learnBox = el("input", { type: "checkbox", checked: s.learn !== false });
   const rememberBox = el("input", { type: "checkbox", checked: s.remember !== false });
   const uiLang = el("select", {}, ["auto", "en", "es"].map((v) => el("option", { value: v }, v === "auto" ? t("auto") : v === "en" ? "English" : "Español")));
@@ -1101,7 +1102,7 @@ function renderSettings(tab = 0) {
     usageSection: [usageTable()],
     memorySection: [check(learnBox, "learn"), learnedList(), check(rememberBox, "remember"),
       el("div", { class: "line" }, button("forget", async () => { await call("forget_memory"); notice(t("forgotten")); }))],
-    generalSection: [field(t("uiLanguage"), uiLang), check(companionBox, "companion"), remotePart(s),
+    generalSection: [field(t("uiLanguage"), uiLang), check(companionBox, "companion"), ...(REMOTE ? [] : [el("h2", {}, t("browserTitle")), check(browserBox, "browser"), browserHelp()]), remotePart(s),
       el("details", {}, el("summary", {}, t("advanced")),
         el("div", { class: "line" }, button("restartBrain", () => call("restart_brain")), button("quit", () => call("quit"), "btn danger")))],
   };
@@ -1128,7 +1129,7 @@ function renderSettings(tab = 0) {
         if (!provider.value()) { notice(t("pickPlanner")); return; }
         const settings = { ...s, provider: provider.value(), decider: decider.value(), thinker: thinker.value(), stt: stt.value(),
           stt_language: lang.value.trim(), shortcut: shortcut.value.trim(), live_words: wordsBox.checked, live_provider: liveSel.value, speak_replies: speakBox.checked,
-          companion: companionBox.checked, private_only: privateBox.checked, share_for_tools: toolsBox.checked, ask_before_risky: askBox.checked, send_wait: Number(waitSel.value), remember: rememberBox.checked, learn: learnBox.checked, drive_allowed: driveAllowed, language: uiLang.value };
+          companion: companionBox.checked, private_only: privateBox.checked, share_for_tools: toolsBox.checked, ask_before_risky: askBox.checked, send_wait: Number(waitSel.value), remember: rememberBox.checked, learn: learnBox.checked, browser: browserBox.checked, drive_allowed: driveAllowed, language: uiLang.value };
         if (!settings.drive_allowed && settings.mode === "drive") settings.mode = "dry-run";
         await call("save_settings", { settings, keys: { ...collectKeys(liveKey), ...collectKeys(keysBox) } });
         await load();
@@ -1137,6 +1138,14 @@ function renderSettings(tab = 0) {
         notice(t("saved"));
       } }, t("save"))),
   );
+}
+
+// How to add the extension, and whether a browser is connected now.
+function browserHelp() {
+  const state = el("p", { class: "small" });
+  invoke("browser_connected").then((on) => { state.textContent = t(on ? "browserYes" : "browserNo"); }).catch(() => {});
+  return el("div", {}, state, el("details", {}, el("summary", {}, t("browserHow")), el("p", { class: "small" }, t("browserSteps")),
+    el("button", { class: "btn small", type: "button", onclick: () => call("browser_folder").catch(() => {}) }, t("browserFolder"))));
 }
 
 // The same panel on a phone or another computer: works at once, without Save.

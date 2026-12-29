@@ -20,7 +20,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, CUIAutomation8, ExpandCollapseState_Collapsed, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+    CUIAutomation, CUIAutomation8, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
     IUIAutomationRangeValuePattern, IUIAutomationTextPattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, UIA_TextPatternId, IUIAutomationTogglePattern, IUIAutomationValuePattern, UIA_RangeValuePatternId, TreeScope_Descendants, TreeScope_Subtree, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
@@ -37,9 +37,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SMONTHNAME1, LOCALE_SSHORTDATE};
 use windows::core::{BSTR, Interface, PCWSTR};
 
-use super::probe;
+use super::{browser, probe};
 use crate::dates;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
+use crate::web::{self, Web};
 use crate::winlist;
 
 // The pure module's ids are the SDK's: checked when this compiles for Windows.
@@ -109,6 +110,10 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+    /// What the browser said of the page in the last read, and who said it.
+    webs: Vec<(browser::Browser, Web)>,
+    /// The page as UI Automation read it, for the presses.
+    under: Vec<UiaElement>,
     /// While a window is read: the process that made it for the app, and the app.
     helper: Option<(u32, u32)>,
     /// Time this read spent on what the cells of tables say.
@@ -158,6 +163,8 @@ impl WinAx {
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
+                webs: Vec::new(),
+                under: Vec::new(),
                 helper: None,
                 cells: std::time::Duration::ZERO,
                 style: date_style(),
@@ -274,6 +281,87 @@ impl WinAx {
                 || unsafe { GetComboBoxInfo(probe::hwnd(e.native_window), &mut info) }.is_ok() && lists.contains(&(info.hwndList.0 as isize))
         })?;
         self.store.get(combo.handle).cloned()
+    }
+
+    /// The page in this window as the browser extension tells it, when one is
+    /// connected and has it. Otherwise what UI Automation read stays.
+    fn ask_browser(&mut self, root: &mut UiaElement, frame: [u32; 2]) {
+        const WITHIN: std::time::Duration = std::time::Duration::from_millis(700);
+        let browsers = browser::connected();
+        if browsers.is_empty() || !root.class_name.starts_with("Chrome_WidgetWin") {
+            return;
+        }
+        let Some(doc) = web::document(root) else { return };
+        // SAFETY: ValuePattern of a document is its address; a live element.
+        let url = self.store.get(doc.handle).and_then(|d| unsafe {
+            d.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|p| p.CurrentValue()).ok()
+        });
+        let Some(url) = url.map(|u| u.to_string()).filter(|u| u.starts_with("http")) else { return };
+        for b in browsers {
+            let Ok(mut said) = b.ask(serde_json::json!({ "op": "snapshot", "url": url }), WITHIN) else { continue };
+            let pages: Vec<web::Page> = serde_json::from_value(said["pages"].take()).unwrap_or_default();
+            // Two windows of the same shape on one address: nobody can say which.
+            let mut fit = pages.iter().filter(|p| web::fits(doc, p));
+            let (Some(page), None) = (fit.next(), fit.next()) else { continue };
+            self.under.push(doc.clone());
+            let first = self.webs.len();
+            let webs = web::lay_over(root, page, web::FIRST + first, frame);
+            self.webs.extend(webs.into_iter().map(|w| (b.clone(), w)));
+            return;
+        }
+    }
+
+    fn web(&self, handle: usize) -> Option<&(browser::Browser, Web)> {
+        self.webs.get(handle.checked_sub(web::FIRST)?)
+    }
+
+    /// The live element behind a handle, a page's through its twin.
+    fn live(&self, handle: usize) -> Option<IUIAutomationElement> {
+        let handle = self.web(handle).map_or(Some(handle), |(_, w)| w.twin)?;
+        self.store.get(handle).cloned()
+    }
+
+    /// Do it in the page. None: it goes the usual way, by its twin.
+    fn act_in_page(&self, e: &UiaElement, action: &AxAction) -> Option<Result<&'static str, String>> {
+        const WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+        let (b, w) = self.web(e.handle)?;
+        // "fill": all of a plain field, the end of a rich text.
+        let replace = match action {
+            AxAction::Fill(_) => serde_json::json!("fill"),
+            other => serde_json::json!(matches!(other, AxAction::Replace(_))),
+        };
+        let ask = |op: &str, text: &str| {
+            b.ask(serde_json::json!({ "op": op, "tab": w.tab, "page": w.page, "ref": w.id, "text": text, "replace": replace }), WITHIN)
+        };
+        if e.is_password {
+            return None;
+        }
+        let said = match action {
+            AxAction::Insert(t) | AxAction::Replace(t) | AxAction::Fill(t) => {
+                if let Some(live) = self.live(e.handle).filter(|_| self.background && e.control_type != uia::control::COMBO_BOX) {
+                    let _ = focus(&live, true); // the keys after it go to this field
+                }
+                ask("set", t).map(|_| "ax-value")
+            }
+            AxAction::Press if e.off || w.twin.is_none() && !matches!(uia::role(e.control_type), "field" | "combobox" | "text" | "image") => ask("press", "").map(|_| "ax-press"),
+            _ => return None,
+        };
+        match said {
+            // Refused by the page for a reason the planner can act on. The rest
+            // did nothing, unless the browser fell silent halfway.
+            Err(why) if why.starts_with("bad_command") || ["stale_target", "element_disabled"].contains(&why.as_str()) => Some(Err(why)),
+            Err(why) if why == "timeout" || why.starts_with("browser:") => Some(Err("stale_target".into())),
+            Err(_) if w.twin.is_none() => Some(Err("bad_command: element takes no text".into())),
+            Err(_) => None,
+            Ok(via) => Some(Ok(via)),
+        }
+    }
+
+    /// A web page's drop-down that holds this option. None when another of its
+    /// options has the same name: a value could not tell them apart.
+    fn web_combo_of(&self, option: &UiaElement) -> Option<IUIAutomationElement> {
+        let combo = self.last.iter().find_map(|r| uia::web_combo_around(r, option))?;
+        self.live(combo)
     }
 
     fn patterns(e: &IUIAutomationElement) -> Patterns {
@@ -635,6 +723,42 @@ fn choose(
     Err("bad_command: the list did not take that text".into())
 }
 
+/// Close a web page's drop-down: while it is open it takes no value.
+fn shut(combo: &IUIAutomationElement) {
+    // SAFETY: pattern calls on a live element of the bound target.
+    unsafe {
+        let Ok(p) = combo.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) else { return };
+        if !p.CurrentExpandCollapseState().is_ok_and(|s| s == ExpandCollapseState_Expanded) || p.Collapse().is_err() {
+            return;
+        }
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if !p.CurrentExpandCollapseState().is_ok_and(|s| s == ExpandCollapseState_Expanded) {
+                return;
+            }
+        }
+    }
+}
+
+/// Give a web page's drop-down the option with that name, and see it stay.
+fn choose_web(combo: &IUIAutomationElement, name: &str) -> bool {
+    shut(combo);
+    // SAFETY: ValuePattern on a live, non-password element of the target.
+    unsafe {
+        let Ok(p) = combo.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) else { return false };
+        if p.CurrentIsReadOnly().map_or(true, |b| b.as_bool()) || p.SetValue(&BSTR::from(name)).is_err() {
+            return false;
+        }
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if p.CurrentValue().is_ok_and(|v| v.to_string().trim() == name.trim()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Tell the dialog around a classic Windows control that its value changed, as
 /// the control does when a person changes it. A value set through UI Automation
 /// does not: "Save as" showed the new name and type and saved over the old file.
@@ -741,6 +865,8 @@ impl Accessibility for WinAx {
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.store.clear();
         self.last.clear();
+        self.webs.clear();
+        self.under.clear();
         self.cells = std::time::Duration::ZERO;
         if probe::start_time(target.pid) != Some(target.start_time) {
             return Err("uia: the target app exited".into());
@@ -775,6 +901,7 @@ impl Accessibility for WinAx {
             self.helper = (made_by != pid && root_hwnd == hwnd).then_some((made_by, pid));
             let mut e = self.read(&root, false, 0)?;
             map_rects(&mut e, region, frame);
+            self.ask_browser(&mut e, frame);
             self.last.push(e);
         }
         // Keys in Background go to the target's focus window even while
@@ -791,7 +918,7 @@ impl Accessibility for WinAx {
     fn caret_to_end(&mut self, target: TargetBinding, field: &AxElement) -> Result<(), String> {
         let start = probe::memo_start_time();
         let found = uia::locate(&self.last, field, &start, target).filter(|e| !e.is_password).ok_or("stale_target")?;
-        let live = self.store.get(found.handle).ok_or("stale_target")?;
+        let live = self.live(found.handle).ok_or("stale_target")?;
         // SAFETY: TextPattern on a live, non-password element of the target.
         let put = || unsafe {
             let all = live.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?.DocumentRange()?;
@@ -806,17 +933,23 @@ impl Accessibility for WinAx {
         let found = uia::locate(&self.last, element, &start, target)
             .ok_or("stale_target")?
             .clone();
-        let live = self.store.get(found.handle).ok_or("stale_target")?.clone();
+        if let Some(done) = self.act_in_page(&found, action) {
+            return done;
+        }
+        let live = self.live(found.handle).ok_or("bad_command: element has no press action")?;
         let mut e = found;
+        if let Some(twin) = self.web(e.handle).and_then(|(_, w)| w.twin) {
+            e = self.under.iter().find_map(|d| uia::by_handle(d, twin)).ok_or("stale_target")?.clone();
+        }
         e.patterns = Self::patterns(&live);
         if e.control_type == uia::control::SLIDER
             && !e.is_password
-            && let AxAction::Insert(text) | AxAction::Replace(text) = action
+            && let AxAction::Insert(text) | AxAction::Replace(text) | AxAction::Fill(text) = action
         {
             return slide(&live, text);
         }
         if let Some(kind) = uia::date_box(&e).filter(|_| !e.is_password)
-            && let AxAction::Insert(text) | AxAction::Replace(text) = action
+            && let AxAction::Insert(text) | AxAction::Replace(text) | AxAction::Fill(text) = action
         {
             return set_date(&live, kind, text, &self.style, self.background);
         }
@@ -826,7 +959,7 @@ impl Accessibility for WinAx {
             && e.is_enabled
             && !e.patterns.value
             && e.patterns.expand_collapse
-            && let AxAction::Insert(text) | AxAction::Replace(text) = action
+            && let AxAction::Insert(text) | AxAction::Replace(text) | AxAction::Fill(text) = action
             && !text.is_empty()
         {
             return match pick(&self.uia, &live, text) {
@@ -837,7 +970,7 @@ impl Accessibility for WinAx {
         }
         // The current text, to append to (never read for a password field:
         // plan_act refuses those before anything is read or written).
-        let current = if matches!(action, AxAction::Insert(_) | AxAction::Replace(_)) && !e.is_password {
+        let current = if matches!(action, AxAction::Insert(_) | AxAction::Replace(_) | AxAction::Fill(_)) && !e.is_password {
             // SAFETY: ValuePattern on a live, non-password element of the target.
             unsafe {
                 let p = live
@@ -895,6 +1028,16 @@ impl Accessibility for WinAx {
             }
             return Ok(act.via());
         }
+        // The same in a web page: pressed, the option was only marked, and the
+        // box went back to its old value when the list closed.
+        if matches!(act, UiaAct::Select | UiaAct::Invoke | UiaAct::DefaultAction)
+            && e.control_type == uia::control::LIST_ITEM
+            && e.is_enabled
+            && let Some(combo) = self.web_combo_of(&e)
+            && choose_web(&combo, &e.name)
+        {
+            return Ok(act.via());
+        }
         // A Windows Forms button runs what it does inside the call that presses
         // it: when that opens a dialog, nothing of the program can be read until
         // it closes. The same press as a message returns at once.
@@ -936,6 +1079,9 @@ impl Accessibility for WinAx {
                 return Ok(act.via());
             }
         }
+        if matches!(act, UiaAct::SetValue(_)) && e.control_type == uia::control::COMBO_BOX && e.native_window == 0 {
+            shut(&live);
+        }
         // SAFETY: pattern calls on a live element of the bound target.
         unsafe {
             match &act {
@@ -957,7 +1103,7 @@ impl Accessibility for WinAx {
             }
         }
         .map_err(act_error)?;
-        if let (UiaAct::SetValue(_), AxAction::Insert(text) | AxAction::Replace(text)) = (&act, action)
+        if let (UiaAct::SetValue(_), AxAction::Insert(text) | AxAction::Replace(text) | AxAction::Fill(text)) = (&act, action)
             && e.control_type == uia::control::COMBO_BOX
             && !text.is_empty()
         {

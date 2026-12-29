@@ -227,6 +227,9 @@ pub struct AxNode {
     /// `dialog` of every element under it, as on macOS: the gate reads an OK
     /// button under "Delete Report 12? This cannot be undone." as a delete.
     pub dialog: bool,
+    /// Scrolled out of view, and usable all the same (a web page's, through
+    /// the browser extension): listed after what is in view.
+    pub off: bool,
     pub children: Vec<AxNode>,
 }
 
@@ -415,7 +418,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         } else {
             None
         };
-        if let (Some(g), true) = (group, inside) {
+        if let (Some(g), true) = (group, inside || n.off) {
             let detail = in_row && ["field", "text", "image"].contains(&n.role.as_str());
             out.push((g, n, dialog.map(str::to_string), detail));
         }
@@ -443,7 +446,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         for f in found.drain(..) {
             let n = f.1;
             let key = (&n.role, &n.title, &n.label, &n.placeholder, &n.id, &n.value, n.rect);
-            if !seen.contains_key(&key) && covered(n) {
+            if !seen.contains_key(&key) && !n.off && covered(n) {
                 continue;
             }
             let at = *seen.entry(key).or_insert(ranked.len());
@@ -457,14 +460,18 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             covers.push(r.rect);
         }
     }
-    let truncated = ranked.len() > MAX_ELEMENTS;
-    if truncated {
-        ranked.sort_by_key(|(window, (g, n, _, detail))| (*window, *detail, *g, n.rect[1], n.rect[0]));
+    let truncated = ranked.iter().filter(|(_, f)| !f.1.off).count() > MAX_ELEMENTS;
+    if ranked.len() > MAX_ELEMENTS {
+        // Of what is out of view the nearest, whatever it is: a row stays whole.
+        let away = |n: &AxNode| if n.off { n.rect[1].abs() } else { 0 };
+        ranked.sort_by_key(|(window, (g, n, _, detail))| {
+            (n.off, away(n), *window, *detail, *g, n.rect[1], n.rect[0])
+        });
         ranked.truncate(MAX_ELEMENTS);
     }
     let mut found: Found = ranked.into_iter().map(|(_, f)| f).collect();
     // What is on top comes first: "Close" of a dialog, not of the window it covers.
-    found.sort_by_key(|(g, n, dialog, _)| (dialog.is_none(), *g, n.rect[1], n.rect[0]));
+    found.sort_by_key(|(g, n, dialog, _)| (n.off, dialog.is_none(), *g, n.rect[1], n.rect[0]));
     let table = found
         .into_iter()
         .enumerate()
@@ -492,6 +499,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
                     enabled: (!n.enabled).then_some(false),
                     layer: dialog.is_some().then(|| "dialog".to_string()),
                     dialog,
+                    off: n.off.then_some(true),
                     x: n.rect[0],
                     y: n.rect[1],
                     w: n.rect[2],

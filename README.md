@@ -375,6 +375,7 @@ Tools:
 | `freefall_observe` | Latest screen frame plus label, mode and tasks |
 | `freefall_run_task` | Start a task (`text`, `mode`, optional `provider` and `decider`); returns a task id |
 | `freefall_task_status`, `freefall_tasks` | Follow one task or list them |
+| `freefall_do` | Do several steps in one call (`press "Reply"`, `type "Message" "Yes"`, `look`) through the safety gate, and get back what changed on screen as text. The one to use for tasks |
 | `freefall_act` | Send command lines, validated and passed through the safety gate |
 | `freefall_decide` | Ask the decision model typed questions about the current frame |
 | `freefall_point` | Hand one mouse step (`Click the "Apply" button`) to the optional pointer lane |

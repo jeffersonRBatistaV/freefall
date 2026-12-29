@@ -2,6 +2,7 @@
 //! make lives in the OS-neutral modules next to this one, tested on any OS.
 
 pub mod ax;
+pub mod browser;
 pub mod capture;
 pub mod input;
 pub mod jpeg;

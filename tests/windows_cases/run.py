@@ -114,6 +114,21 @@ CASES = {
         lambda s, files: s["rows"] == [[n, n.split()[0].lower() + "@x.com", p, "sí"] for n, p in
                                        [("Ana Ruiz", "Oro"), ("Luis Gil", "Plata"), ("Eva Sol", "Oro"), ("Mar Rey", "Plata"), ("Leo Mas", "Oro")]],
     ),
+    "listas": (  # an option pressed was only marked, and the list went back to its old value
+        "busca un viaje de Lima a Quito con vuelta a Lima",
+        [
+            f'open "{SITE}listas"',
+            'press {combobox "Origen}',
+            'press {row "Lima"}',
+            'press {combobox "Destino}',
+            'type {combobox "Destino} "Quito"',  # with the list still open
+            '{?combobox "Origen" = "Lima"}{?combobox "Destino" = "Quito"}type {combobox "Vuelta} "Lima"\npress {button "Buscar"}',
+            '{text "Buscando"}done "Hecho"',
+        ],
+        "background",
+        None,
+        lambda s, files: s["trip"] == ["Lima", "Quito", "Lima"] and s["changed"] == ["Lima", "Quito", "Lima"],
+    ),
     "a_mano": (  # nobody says "process": it notices the same steps twice
         "da de alta a Ana Ruiz, Luis Gil, Eva Sol y Teo Paz con su plan",
         [
@@ -237,6 +252,31 @@ CASES = {
         lambda s, files: s["sent"] == [["Marta", "Llego en 10 minutos"]],
     ),
 }
+
+# The same, with the controls of the screens to come called by name in one turn.
+for _name, _script in {
+    "correo": [
+        f'open "{SITE}correo"\npress "Ana Ruiz"\npress "Responder"\ntype "Mensaje" "Sí, puedo el jueves a las 10."\npress "Enviar"',
+        '{text "Mensaje enviado"}done "Respondido"',
+    ],
+    "cita": [
+        f'open "{SITE}cita"\npress "15 de marzo"\npress "10:30"\ntype "Nombre" "Laura Prueba"\npress "Reservar cita"',
+        '{text "Cita reservada"}done "Reservada"',
+    ],
+    "calendario": [
+        f'open "{SITE}calendario"\npress "Nuevo evento"\ntype "Título" "Dentista"\ntype "Fecha" "20/03/2027"\ntype "Hora" "16:00"\npress "Guardar evento"',
+        '{text "Evento guardado"}done "Guardado"',
+    ],
+    "listas": [
+        f'open "{SITE}listas"\ntype "Origen" "Lima"\ntype "Destino" "Quito"\ntype "Vuelta" "Lima"\npress "Buscar"',
+        '{text "Buscando"}done "Hecho"',
+    ],
+    "mensaje": [
+        f'open "{SITE}mensaje"\npress "Marta"\ntype "Escribe un mensaje" "Llego en 10 minutos"\npress "Enviar"',
+        'done "Enviado"',
+    ],
+}.items():
+    CASES[_name + "_nombres"] = (CASES[_name][0], _script, *CASES[_name][2:])
 
 # One of each control: what the program heard is what counts.
 for _name in ("controles", "controles_wpf"):
@@ -440,13 +480,50 @@ def end(p: subprocess.Popen) -> None:
 PROFILE = Path(tempfile.gettempdir()) / f"freefall-cases-profile-{os.getpid()}"
 
 
+EXTENSION = os.environ.get("FREEFALL_BROWSER") == "1"  # with the browser extension connected
+
+HOST = "com.freefall.browser"
+HOST_KEYS = [rf"Software\{b}\NativeMessagingHosts\{HOST}" for b in (r"Google\Chrome for Testing", "Chromium")]  # test browsers only
+
+
+def bridge(on):
+    """Tell the test browser, before it starts, which program to talk to (the
+    app does it for the user's browsers); or take that away."""
+    import winreg
+
+    said = Path(tempfile.gettempdir()) / f"{HOST}-test.json"
+    if on:
+        ident = re.search(r'EXTENSION: &str = "(\w+)"', (ROOT / "clients/windows/src/win/browser.rs").read_text("utf-8"))[1]
+        said.write_text(json.dumps(dict(name=HOST, description="Freefall", path=str(APP), type="stdio", allowed_origins=[f"chrome-extension://{ident}/"])))
+    for key in HOST_KEYS:
+        if on:
+            winreg.SetValue(winreg.HKEY_CURRENT_USER, key, winreg.REG_SZ, str(said))
+        else:
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+            except FileNotFoundError:
+                pass
+
+
 def browser(url: str) -> subprocess.Popen:
     exe = sorted(Path(os.environ["LOCALAPPDATA"], "ms-playwright").glob("chromium-*/chrome-win*/chrome.exe"))[-1]
     return subprocess.Popen(
         [exe, f"--user-data-dir={PROFILE}", "--no-first-run", "--no-default-browser-check", "--disable-sync"]
         + ["--disable-features=CalculateNativeWinOcclusion,Translate", "--disable-backgrounding-occluded-windows"]
-        + ["--disable-renderer-backgrounding", "--window-position=60,40", "--window-size=1100,860", url]
+        + ["--disable-renderer-backgrounding", "--window-position=60,40", "--window-size=1100,860"]
+        + ([f"--load-extension={ROOT / 'clients/browser-extension'}"] if EXTENSION else [])
+        + [url]
     )
+
+
+def program(name: str, box: Path) -> tuple[Path, str]:
+    """The Windows program of a case, built into `box`, and why it could not be."""
+    own = "Clientes" if name.startswith("escritorio") else "Controles"
+    csc = Path(os.environ["WINDIR"], "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
+    wpf = [f"/r:{csc.parent / 'WPF' / d}.dll" for d in ("PresentationCore", "PresentationFramework", "WindowsBase")] + [f"/r:{csc.parent / 'System.Xaml.dll'}"]
+    line = [csc, "/nologo", "/target:winexe", "/codepage:65001", *(wpf if own == "Controles" else []), f"/out:{box / own}.exe", HERE / f"{own.lower()}.cs"]
+    made = subprocess.run(line, capture_output=True, text=True)
+    return box / f"{own}.exe", made.stdout if made.returncode else ""
 
 
 def one(name: str) -> tuple[bool, str]:
@@ -476,6 +553,7 @@ def one(name: str) -> tuple[bool, str]:
                 "ask_before_risky": False,
                 # The hidden desktop has no screen to capture: Guide looks at one app.
                 "private_only": guide,
+                "browser": EXTENSION,
                 "private_app": "chrome" if guide else "",
             }
         ),
@@ -504,6 +582,8 @@ def one(name: str) -> tuple[bool, str]:
     (box / "home" / ".freefall" / "client-consent.json").write_text('{"accepted": []}', "ascii")
     running = []
     try:
+        if EXTENSION:
+            bridge(True)
         running.append(browser(SITE + ("ajuste" if guide else "inicio")))
         for _ in range(40):
             time.sleep(0.5)
@@ -511,14 +591,10 @@ def one(name: str) -> tuple[bool, str]:
                 break
         time.sleep(2)
         if name.startswith(("escritorio", "controles", "tabla", "dialogos")):
-            own = "Clientes" if name.startswith("escritorio") else "Controles"
-            csc = Path(os.environ["WINDIR"], "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
-            wpf = [f"/r:{csc.parent / 'WPF' / d}.dll" for d in ("PresentationCore", "PresentationFramework", "WindowsBase")] + [f"/r:{csc.parent / 'System.Xaml.dll'}"]
-            line = [csc, "/nologo", "/target:winexe", "/codepage:65001", *(wpf if own == "Controles" else []), f"/out:{box / own}.exe", HERE / f"{own.lower()}.cs"]
-            made = subprocess.run(line, capture_output=True, text=True)
-            if made.returncode:
-                return False, made.stdout
-            running.append(subprocess.Popen([box / f"{own}.exe", name] + ["demo"] * name.endswith(("mirando", "wpf"))))
+            exe, problem = program(name, box)
+            if problem:
+                return False, problem
+            running.append(subprocess.Popen([exe, name] + ["demo"] * name.endswith(("mirando", "wpf"))))
             time.sleep(2)
         if not guide:  # another app, in front of the browser
             window = "import tkinter as t; w = t.Tk(); w.title('Notas'); w.geometry('700x500+200+150'); w.mainloop()"
@@ -638,6 +714,8 @@ def main() -> int:
             traceback.print_exc(file=out)
             return 1
         finally:
+            if EXTENSION:
+                bridge(False)
             time.sleep(1)
             shutil.rmtree(PROFILE, ignore_errors=True)
     return min(bad, 1)

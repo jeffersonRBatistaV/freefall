@@ -1,7 +1,7 @@
 <!doctype html><html lang="es"><head><meta charset="utf-8"><title>Prueba</title>
 <style>body{font:16px "Segoe UI",sans-serif;margin:24px;color:#123}button{font:inherit;padding:8px 14px;margin:4px}label{display:block;margin:10px 0}input,textarea,select{font:inherit;padding:6px}nav button{display:block;width:420px;text-align:left}.on{outline:3px solid #2f8ceb}</style></head>
 <body><main id="m"></main><script>
-// Seven small sites, one per case. Each click and value ends in `s`, which
+// Eight small sites, one per case. Each click and value ends in `s`, which
 // goes to the test: what the page holds decides, not what the agent says.
 const kind = new URLSearchParams(location.search).get("c"), q = new URLSearchParams(location.search).get("q");
 const s = { kind, search: location.search, clicks: 0 }, m = document.getElementById("m");
@@ -55,6 +55,12 @@ const PAGES = {
       if (new URLSearchParams(location.search).get("demo") === "enter") await press("g", true); else await press("g");
       await wait(700); fetch("/shown", { method: "POST", body: "[]" });
     })();
+  },
+  listas() { // two drop-downs, one after the other
+    const pick = (id, name) => `<label>${name} <select id="${id}"><option>Bogotá</option><option>Lima</option><option>Quito</option></select></label>`;
+    show("<h1>Viaje</h1>" + pick("o", "Origen") + pick("d", "Destino") + pick("v", "Vuelta") + '<button id="g">Buscar</button>', {
+      g: () => { s.trip = [val("o"), val("d"), val("v")]; show("<h1>Buscando</h1>"); } });
+    m.addEventListener("change", (e) => (s.changed ||= []).push(e.target.value));
   },
   ajuste() {
     show('<h1>Ajustes</h1>' + ["Cuenta", "Privacidad", "Notificaciones", "Aspecto"].map((x) => `<button>${x}</button>`).join(""));

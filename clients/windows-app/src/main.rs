@@ -701,6 +701,9 @@ fn save_settings(app: AppHandle, state: State, settings: Settings, keys: BTreeMa
     if old.shortcut != settings.shortcut {
         register_shortcut(&app, &old.shortcut, &settings.shortcut)?;
     }
+    if old.browser != settings.browser {
+        browser(settings.browser, old.browser)?;
+    }
     *state.settings.lock().unwrap() = settings.clone();
     let model_changed = old.provider != settings.provider
         || old.decider != settings.decider
@@ -1656,8 +1659,59 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// The browser extension on or off: which program the browsers may start, and
+/// whether this one listens to them.
+#[cfg(windows)]
+fn browser(on: bool, was: bool) -> Result<(), String> {
+    use freefall_windows::win::browser;
+    browser::listen(on);
+    if on {
+        browser::register()
+    } else {
+        if was {
+            browser::unregister();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn browser(_: bool, _: bool) -> Result<(), String> {
+    Ok(())
+}
+
+/// The folder of the extension, shown so the user can add it to the browser.
+#[tauri::command]
+fn browser_folder() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // Installed: beside bin\. Built here: in clients\.
+    let folder = exe
+        .ancestors()
+        .flat_map(|d| [d.join("browser-extension"), d.join("clients").join("browser-extension")])
+        .find(|d| d.join("manifest.json").is_file())
+        .ok_or("the extension's folder is not here")?;
+    std::process::Command::new("explorer.exe").arg(folder).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn browser_connected() -> bool {
+    #[cfg(windows)]
+    return !freefall_windows::win::browser::connected().is_empty();
+    #[cfg(not(windows))]
+    false
+}
+
 fn main() {
+    #[cfg(windows)]
+    if freefall_windows::win::browser::is_relay(std::env::args()) {
+        return freefall_windows::win::browser::relay();
+    }
     let s = settings::load();
+    if s.browser
+        && let Err(e) = browser(true, true)
+    {
+        eprintln!("browser: {e}");
+    }
     let shortcut = s.shortcut.clone();
     let shared = Shared {
         settings: Mutex::new(s),
@@ -1702,6 +1756,8 @@ fn main() {
             learned_forget,
             learned_undo,
             learned_edit,
+            browser_folder,
+            browser_connected,
             remote_info,
             remote_set,
             mirror_chats,

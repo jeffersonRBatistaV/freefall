@@ -51,6 +51,8 @@ pub enum AxAction {
     Insert(String),
     /// Set the field to exactly this text (Background's select all, then type).
     Replace(String),
+    /// Leave the field with just this text; a rich text or a document gets it at its end.
+    Fill(String),
 }
 
 pub trait Accessibility {

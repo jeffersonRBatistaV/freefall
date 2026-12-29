@@ -1456,7 +1456,16 @@ impl<T: Transport> Client<T> {
             self.numbers.clear();
         }
         let mut seen: HashMap<ElementKey, u32> = HashMap::new();
-        for e in elements {
+        // From top to bottom, with what is scrolled out of view: the second
+        // "Delete" of a page stays the second after scrolling.
+        let mut order: Vec<&mut AxElement> = elements.iter_mut().collect();
+        let kind = |e: &AxElement| match e.role.as_str() {
+            "text" | "image" => 2,
+            _ if e.enabled == Some(false) => 1,
+            _ => 0,
+        };
+        order.sort_by_key(|e| (e.layer.is_none(), kind(e), e.y, e.x));
+        for e in order {
             let mut key = (e.role.clone(), e.title.clone(), e.label.clone(), e.placeholder.clone(), e.id.clone(), 0);
             let nth = seen.entry(key.clone()).or_insert(0);
             key.5 = *nth;
@@ -1549,7 +1558,7 @@ impl<T: Transport> Client<T> {
         }
         match (self.b.ax.act(target, &now, &action), action) {
             (Err(e), AxAction::Insert(text)) if e == KEYS_ONLY => self.type_keys(target, &now, &text, false),
-            (Err(e), AxAction::Replace(text)) if e == KEYS_ONLY => self.type_keys(target, &now, &text, true),
+            (Err(e), AxAction::Replace(text) | AxAction::Fill(text)) if e == KEYS_ONLY => self.type_keys(target, &now, &text, true),
             (via, _) => Ok(json!({
                 "via": via?, "element": { "role": now.role, "title": now.title, "label": now.label }
             })),
@@ -1742,6 +1751,9 @@ impl<T: Transport> Client<T> {
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
+            Line::TypeElement { text, .. } if c.fill == Some(true) && current.role != privacy::SECURE_ROLE => {
+                AxAction::Fill(text.clone())
+            }
             Line::TypeElement { text, .. } => AxAction::Insert(text.clone()),
             _ => unreachable!(),
         };
@@ -1761,6 +1773,7 @@ impl<T: Transport> Client<T> {
             return Err(privacy::SECURE_BACKGROUND_FOCUS.into());
         }
         if self.cfg.mode == Mode::Background
+            && current.off != Some(true)
             && (matches!(action, AxAction::Focus)
                 || (matches!(action, AxAction::Press)
                     && matches!(current.role.as_str(), "field" | "combobox" | "document")))
@@ -1781,7 +1794,7 @@ impl<T: Transport> Client<T> {
             let verb = match action {
                 AxAction::Press => "press",
                 AxAction::Focus => "focus",
-                AxAction::Insert(_) | AxAction::Replace(_) => "insert",
+                AxAction::Insert(_) | AxAction::Replace(_) | AxAction::Fill(_) => "insert",
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }

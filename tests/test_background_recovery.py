@@ -518,6 +518,7 @@ def test_a_task_taken_over_goes_on_from_where_it_was(monkeypatch):
             await until(ws, "computer.commands")
             await send(ws, "computer.input.nack", scope="user_input", cmd_ids=[], released=[])
             halted = await until(ws, "task.updated", state="stopped")
+            await asyncio.sleep(0.05)  # Python 3.12 on Windows ticks every 16 ms: a frame of the same tick is not newer
             await ws.send(frame(18))
             await send(ws, "task.activate", task_id=halted["task_id"])
             last = (await until(ws, "computer.commands"))["cmds"][0]

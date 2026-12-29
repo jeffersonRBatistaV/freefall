@@ -33,6 +33,10 @@ MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this m
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
 PROMPT_VALUE_CHARS = 60
+ROW_H = 40  # taller than this it is no row of a table: only what is level with its middle is beside it
+OPTIONS = "options: "
+OUT_OF_VIEW = "(the rest of the page, out of view; lines work on it without scrolling)"
+GOES_ON = "(the page goes on: scroll to read more)"
 # help: the AX help text (tooltip); ancestor: the nearest named ancestor of an
 # element without a name of its own; dialog: the title and text of the dialog,
 # sheet or alert around it. The safety gate reads all three.
@@ -90,6 +94,27 @@ def _int(v: Any) -> int | None:
     return v if type(v) is int and -(2**31) <= v < 2**31 else None
 
 
+def _middle(el: dict) -> float:
+    return el["y"] + el["h"] / 2
+
+
+def _said(n: int, el: dict) -> str:
+    """`#7 field "Name" = "Laura"`."""
+    name, value = element_name(el), el.get("value")
+    line = f"#{n} {element_role(el)}"
+    if name:
+        # A message is read whole: its end says what to correct.
+        line += " " + quote(name[: MAX_TEXT if element_role(el) == "text" else PROMPT_VALUE_CHARS])
+    if value and value != name:
+        line += " = " + quote(value[:PROMPT_VALUE_CHARS])
+    # What a web list holds, told by the browser: no press to see it.
+    if (el.get("label") or "").startswith(OPTIONS):
+        line += f" ({el['label']})"
+    if el.get("enabled") is False:
+        line += " (disabled)"
+    return line
+
+
 @dataclass
 class ElementTable:
     table: str  # the client's id for this table; element commands carry it back
@@ -99,9 +124,12 @@ class ElementTable:
     elements: dict[int, dict]
     truncated: bool = False
     t: float = field(default_factory=time.monotonic)
+    # Of a web page, what is scrolled out of view: a line on it works, but it
+    # is not in the picture, so only a list that says so tells it (`rows`).
+    rest: dict[int, dict] = field(default_factory=dict)
 
     def get(self, n: int) -> dict | None:
-        return self.elements.get(n)
+        return self.elements.get(n) or self.rest.get(n)
 
     def __len__(self) -> int:
         return len(self.elements)
@@ -123,12 +151,15 @@ class ElementTable:
         return frozenset(out)
 
     def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS, lean: bool = False) -> list[str]:
-        """Compact prompt lines: `#2 button "Search" @734,144`.
+        return list(self.numbered(space, limit, lean).values())
+
+    def numbered(self, space: str = "pixels", limit: int = MAX_ELEMENTS, lean: bool = False) -> dict[int, str]:
+        """Compact prompt lines: `#2 button "Search" @734,144`, by number.
 
         The point is the element's centre in the coordinate space the model
         writes (pixels or the 0-1000 grid), so it can match ids to the image.
         """
-        out = []
+        out = {}
         named: set[str] = set()
         for n, el in list(self.elements.items())[:limit]:
             # Nothing to read or press, or what a control above already says.
@@ -140,20 +171,72 @@ class ElementTable:
             cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
             if space == "norm1000":
                 cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))
-            name = element_name(el)
-            line = f"#{n} {element_role(el)}"
-            if name:
-                # A message is read whole: its end says what to correct.
-                shown = MAX_TEXT if element_role(el) == "text" else PROMPT_VALUE_CHARS
-                line += " " + quote(name[:shown])
-            value = el.get("value")
-            if value and value != name:
-                line += " = " + quote(value[:PROMPT_VALUE_CHARS])
-            if el.get("enabled") is False:
-                line += " (disabled)"
+            line = _said(n, el)
             if el.get("layer"):
                 line += f" (in open {el['layer']})"
-            out.append(f"{line} @{cx},{cy}")
+            out[n] = f"{line} @{cx},{cy}"
+        return out
+
+    def loading(self) -> bool:
+        """The browser extension says the page is still arriving."""
+        return any(element_role(e) == "document" and e.get("value") == "loading" for e in self.elements.values())
+
+    def page(self) -> frozenset[str]:
+        """What the page or document says, without the program's own bars."""
+        docs = [e for e in self.elements.values() if element_role(e) == "document"]
+        if not docs:
+            return self.shown()
+        d = max(docs, key=lambda e: e["w"] * e["h"])
+
+        def within(e: dict) -> bool:
+            x, y = e["x"] + e["w"] // 2, e["y"] + e["h"] // 2
+            return e is not d and d["x"] <= x < d["x"] + d["w"] and d["y"] <= y < d["y"] + d["h"]
+
+        inside = {n: e for n, e in self.elements.items() if within(e)}
+        return ElementTable(self.table, self.frame_seq, self.width, self.height, inside).shown()
+
+    def rows(self) -> list[tuple[str, list[int]]]:
+        """The screen as it reads, a line for each row of it and the controls
+        in it: `Olmos | 2481 | #7 button "Archive"`. Which of ten equal
+        buttons is Olmos's, and a table's repeated words, are only told so."""
+        out = self._rows(self.elements)
+        if self.rest:
+            out += [(OUT_OF_VIEW, []), *self._rows(self.rest)]
+            if len(self.elements) + len(self.rest) >= MAX_ELEMENTS:
+                out.append((GOES_ON, []))
+        return out
+
+    def _rows(self, elements: dict[int, dict]) -> list[tuple[str, list[int]]]:
+        controls = {element_name(e) for e in elements.values() if element_role(e) not in PASSIVE_ROLES}
+        parts = []
+        for n, el in elements.items():
+            role, name = element_role(el), element_name(el)
+            if role in ("text", "image", "group"):
+                said = el.get("value") or name
+                if not said or (name in controls and not el.get("value")):
+                    continue  # nothing to read, or the label of a control that says it
+                parts.append((el, f"{role} {quote(said)}" if role == "image" else said, []))
+            else:
+                parts.append((el, _said(n, el), [n]))
+        out: list[tuple[str, list[int]]] = []
+        for layer in (*LAYERS, None):
+            group: list[tuple[dict, str, list[int]]] = []
+            lines = []
+            here = [p for p in parts if p[0].get("layer") == layer]
+            for part in [p for p in here if p[0]["h"] > 3 * ROW_H]:
+                lines.append([part])  # a whole document or list is beside nothing
+            rows = [p for p in here if p[0]["h"] <= 3 * ROW_H]
+            for part in sorted(rows, key=lambda p: (_middle(p[0]), p[0]["x"])):
+                first = group[0][0] if group else part[0]
+                if group and abs(_middle(part[0]) - _middle(first)) <= min(part[0]["h"], first["h"], ROW_H) / 2:
+                    group.append(part)
+                else:
+                    group = [part]
+                    lines.append(group)
+            for g in lines:
+                g.sort(key=lambda p: p[0]["x"])
+                text = " | ".join(p[1] for p in g)
+                out.append((f"(in open {layer}) {text}" if layer else text, [n for p in g for n in p[2]]))
         return out
 
     def state_text(self, limit: int = 40) -> str:
@@ -168,6 +251,30 @@ class ElementTable:
                 s += f" = {quote(value[:PROMPT_VALUE_CHARS])}"
             parts.append(s)
         return "; ".join(parts)
+
+
+FIELDS = ("field", "textfield", "textarea", "searchfield", "securetextfield", "password")
+WRITTEN = (*FIELDS, "combobox", "cell")
+
+
+def named(table: ElementTable, name: str, role: str | None = None, write: bool = False) -> list[int]:
+    """The controls a person would mean by `name`: called exactly that, else
+    starting like that, else holding it. In what is open on top first, and
+    text that does nothing last. More than one: they cannot be told apart."""
+    want, best = " ".join(name.split()).casefold(), {}
+    for n, el in (*table.elements.items(), *table.rest.items()):
+        kind = element_role(el)
+        if role and role.casefold() != kind or write and not role and kind not in WRITTEN:
+            continue
+        for said in {" ".join(x.split()).casefold() for x in (element_name(el), el.get("label") or "") if x}:
+            if want in said:
+                how = 0 if said == want else 1 if said.startswith(want) else 2
+                # press "Search": the button, not the field of that name.
+                still = kind in PASSIVE_ROLES and kind != "row", how, not write and kind in FIELDS
+                rank = (*still, n in table.rest, el.get("enabled") is False, not el.get("layer"))
+                best[n] = min(rank, best.get(n, rank))
+    top = min(best.values(), default=None)
+    return [n for n, rank in best.items() if rank == top]
 
 
 _CELL = re.compile(r"[A-Z]{1,3}[1-9]\d{0,6}(:[A-Z]{1,3}[1-9]\d{0,6})?$")
@@ -203,6 +310,7 @@ def parse_table(data: dict) -> ElementTable:
         raise ValueError("invalid or oversized element list")
     w, h = frame
     out: dict[int, dict] = {}
+    rest: dict[int, dict] = {}
     seen: set[int] = set()
     for e in els:
         if not isinstance(e, dict):
@@ -213,7 +321,8 @@ def parse_table(data: dict) -> ElementTable:
             raise ValueError("invalid element")
         seen.add(n)
         x, y, ew, eh = box
-        if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
+        away = e.get("off") is True
+        if ew <= 0 or eh <= 0 or not (away or (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h)):
             continue  # not on the frame: the model cannot see it, so it does not get it
         el: dict[str, Any] = {"role": role[:64], "x": x, "y": y, "w": ew, "h": eh}
         # A password field is listed by role and frame only, so the gate can
@@ -226,11 +335,13 @@ def parse_table(data: dict) -> ElementTable:
             el["enabled"] = False
         if e.get("layer") in LAYERS:
             el["layer"] = e["layer"]
-        out[n] = el
-        if len(out) >= MAX_ELEMENTS:
+        if away and role in SECURE_ROLES:
+            continue
+        (rest if away else out)[n] = el
+        if len(out) + len(rest) >= MAX_ELEMENTS:
             break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped, rest=rest)
 
 
 class ElementStore:

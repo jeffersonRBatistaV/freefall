@@ -342,6 +342,35 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
 }
 
 #[test]
+fn what_is_scrolled_out_of_view_comes_last_and_keeps_its_number_when_scrolled_in() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    let row = |y: i64, off: bool| AxNode { off, ..button("Archive", [100, y, 80, 30], true) };
+    let secret = AxNode { secure: true, off: true, ..button("Password", [100, 2000, 80, 30], true) };
+    h.tree.borrow_mut().extend([row(100, false), row(900, true), button("Far", [100, 3000, 80, 30], true), secret]);
+    assert!(c.capture_once().unwrap());
+    let said = |brain: &mut Brain| {
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        brain.expect("ax.elements")["elements"].as_array().unwrap().clone()
+    };
+    let first = said(&mut brain);
+    let short = |e: &Value| (e["n"].as_u64().unwrap(), e["y"].as_i64().unwrap(), e["off"] == json!(true));
+    // Neither what is outside the window without the page saying so, nor a password.
+    assert_eq!(first.iter().map(short).collect::<Vec<_>>(), [(1, 100, false), (2, 900, true)]);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "press #2", "frame_seq": 1, "mode": "background", "element": {"table": "t1", "n": 2}}]),
+    );
+    assert_eq!(r[0]["observed"]["via"], json!("ax-press"));
+    h.tree.borrow_mut().clear();
+    h.tree.borrow_mut().extend([row(-700, true), row(100, false)]);
+    assert!(c.capture_once().unwrap());
+    let after = said(&mut brain);
+    assert_eq!(after.iter().map(short).collect::<Vec<_>>(), [(2, 100, false), (1, -700, true)]);
+}
+
+#[test]
 fn an_element_keeps_its_number_when_others_come_and_go() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     let mut number = |titles: &[&str], want: &str| {

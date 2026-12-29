@@ -31,6 +31,7 @@ pub mod hooks;
 pub mod keys;
 pub mod launch_names;
 pub mod uia;
+pub mod web;
 pub mod winlist;
 
 #[cfg(windows)]
